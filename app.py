@@ -24,6 +24,7 @@ LICENSE_CSV_URL = os.environ.get(
 HEARTBEAT_SEC = 60
 NETWORK_GRACE = 3
 MAX_CONCURRENT_JOBS = int(os.environ.get("MAX_CONCURRENT_JOBS", "20"))
+MAX_ATTEMPT = 3
 DONE_RATE = 100
 
 BASE_URL = "https://hive.cju.ac.kr"
@@ -273,34 +274,63 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                 job.status = "error"
                 return
 
-            for url in seq:
-                if job.stop_event.is_set():
-                    break
+            course_pos = 0
+            attempts: Dict[str, int] = {}
+            idle_rounds = 0
+
+            while not job.stop_event.is_set():
+                url = seq[course_pos]
                 params = parse_qs(urlsplit(url).query)
                 c_seq = params.get("courseApplySeq", [""])[0]
                 a_seq = params.get("courseActiveSeq", [""])[0]
                 course_name = next(n for n, u in COURSES.items() if u == url)
-                job.log(f"Đang kiểm tra khóa học: {course_name}")
 
                 res = client.get(url, timeout=25)
                 lessons = parse_lessons_from_html(res.text)
                 if not lessons:
-                    job.log(f"Không đọc được danh sách bài trong {course_name}.")
+                    job.log(f"Không đọc được danh sách bài trong {course_name}, thử lại sau 5s...")
+                    if job.stop_event.wait(5):
+                        break
                     continue
 
-                todo = [l for l in lessons if l["rate"] < DONE_RATE]
-                done_count = len(lessons) - len(todo)
+                todo = [
+                    l for l in lessons
+                    if l["rate"] < DONE_RATE and attempts.get(l["id"], 0) < MAX_ATTEMPT
+                ]
+                done_count = sum(1 for l in lessons if l["rate"] >= DONE_RATE)
                 job.log(f"Tiến độ {course_name}: Tổng {len(lessons)} | Xong {done_count} | Còn {len(todo)}")
 
-                for l in todo:
-                    if job.stop_event.is_set():
-                        break
-                    study_lesson_api(client, l["id"], c_seq, a_seq, job)
+                if not todo:
+                    if done_count == len(lessons):
+                        job.log(f"[TOPIK] Đã hoàn thành hết bài trong {course_name}.")
+                        if course_pos + 1 >= len(seq):
+                            job.log("[TOPIK] Đã kiểm tra đủ 3 mục TOPIK. Kết thúc!")
+                            job.status = "completed"
+                            break
+                        course_pos += 1
+                        attempts.clear()
+                        idle_rounds = 0
+                        next_name = next(n for n, u in COURSES.items() if u == seq[course_pos])
+                        job.log(f"[TOPIK] Chuyển sang {next_name}.")
+                        continue
 
-            if not job.stop_event.is_set():
-                job.log("[TOPIK] Đã xử lý xong các mục TOPIK!")
-                job.status = "completed"
-            elif job.status == "running":
+                    idle_rounds += 1
+                    if idle_rounds % 3 == 0:
+                        attempts.clear()
+                        job.log("[CHỜ] Đã reset bộ đếm lỗi; các bài lỗi sẽ được thử lại.")
+                    job.log(f"[CHỜ] Không còn bài khả dụng (vòng chờ {idle_rounds}).")
+                    if job.stop_event.wait(60):
+                        break
+                    continue
+
+                target = todo[0]
+                attempts[target["id"]] = attempts.get(target["id"], 0) + 1
+                job.log(f"Đang học bài ID: {target['id']} (Thử {attempts[target['id']]}/{MAX_ATTEMPT})")
+                study_lesson_api(client, target["id"], c_seq, a_seq, job)
+                if job.stop_event.wait(2):
+                    break
+
+            if job.status == "running" and job.stop_event.is_set():
                 job.status = "stopped"
     except Exception as exc:
         job.log(f"Lỗi hệ thống: {exc}")
