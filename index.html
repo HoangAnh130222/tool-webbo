@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CJU HIVE Auto - Web Panel</title>
+  <title>CJU HIVE Auto </title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -268,6 +268,23 @@
       if (!currentJobId) return;
       await fetch(`/api/jobs/${currentJobId}/stop`, { method: "POST" });
       startPolling(currentJobId);
+    });
+
+    // Chan chuot phai & phim tat mo F12 / xem nguon
+    document.addEventListener("contextmenu", (e) => {
+      if (e.target.tagName !== "INPUT" && e.target.tagName !== "TEXTAREA") {
+        e.preventDefault();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      const k = e.key ? e.key.toUpperCase() : "";
+      if (
+        e.key === "F12" ||
+        ((e.ctrlKey || e.metaKey) && e.shiftKey && ["I", "J", "C"].includes(k)) ||
+        ((e.ctrlKey || e.metaKey) && k === "U")
+      ) {
+        e.preventDefault();
+      }
     });
 
     // Init
