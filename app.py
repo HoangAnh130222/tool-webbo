@@ -1,4 +1,6 @@
 import csv
+import datetime
+import hmac
 import os
 import re
 import threading
@@ -7,12 +9,12 @@ import urllib.request
 import uuid
 from io import StringIO
 from pathlib import Path
-from typing import Dict, List
+from typing import Any, Dict, List
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from bs4 import BeautifulSoup
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -21,6 +23,10 @@ LICENSE_CSV_URL = os.environ.get(
     "LICENSE_CSV_URL",
     "https://docs.google.com/spreadsheets/d/1lXdXGCs6ldQnYRrfGuWVyVDu236hes9bVMiZICcV8a4/export?format=csv&gid=0",
 )
+APPS_SCRIPT_URL = os.environ.get("APPS_SCRIPT_URL", "").strip()
+APPS_SCRIPT_SECRET = os.environ.get("APPS_SCRIPT_SECRET", "").strip()
+DEFAULT_MAX_ACC_PER_KEY = int(os.environ.get("DEFAULT_MAX_ACC_PER_KEY", "2"))
+DEFAULT_EXPIRES = os.environ.get("DEFAULT_EXPIRES", "2050-12-31").strip()
 HEARTBEAT_SEC = 60
 NETWORK_GRACE = 3
 MAX_CONCURRENT_JOBS = int(os.environ.get("MAX_CONCURRENT_JOBS", "20"))
@@ -42,19 +48,98 @@ COURSES = {
 }
 
 
-def fetch_license_status(key: str) -> str:
+def _is_expired(raw: str) -> bool:
+    s = (raw or "").strip()
+    if not s:
+        return False
+    normalized = s.replace("/", "-")
+    for fmt in ("%Y-%m-%d", "%d-%m-%Y"):
+        try:
+            d = datetime.datetime.strptime(normalized[:10], fmt).date()
+            return datetime.date.today() > d
+        except ValueError:
+            continue
+    return False
+
+
+def _license_error_message(res: Dict[str, Any]) -> str:
+    st = res.get("status", "notfound")
+    if st == "blocked":
+        return "Key đã bị khóa hoặc thu hồi"
+    if st == "expired":
+        return f"Key đã hết hạn ({res.get('expires', '')})"
+    if st == "limit_reached":
+        return f"Key đã đạt giới hạn {res.get('used', 0)}/{res.get('max', DEFAULT_MAX_ACC_PER_KEY)} tài khoản HIVE"
+    if st == "unauthorized":
+        return "Lỗi xác thực cấu hình APPS_SCRIPT_SECRET trên server"
+    if st == "error":
+        return f"Lỗi kiểm tra Key: {res.get('message', 'unknown')}"
+    return "Key không tồn tại hoặc không hợp lệ"
+
+
+def check_or_bind_license(key: str, username: str = "", action: str = "check") -> Dict[str, Any]:
+    target_key = key.strip()
+    user_norm = username.strip().lower()
+
+    if APPS_SCRIPT_URL:
+        payload = {
+            "secret": APPS_SCRIPT_SECRET,
+            "action": action,
+            "key": target_key,
+            "username": user_norm,
+        }
+        with httpx.Client(follow_redirects=True, timeout=15) as client:
+            resp = client.post(APPS_SCRIPT_URL, json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+        if not isinstance(data, dict) or "status" not in data:
+            raise ValueError("Phản hồi Apps Script không hợp lệ")
+        data.setdefault("max", DEFAULT_MAX_ACC_PER_KEY)
+        data.setdefault("expires", DEFAULT_EXPIRES)
+        return data
+
+    # Fallback: chỉ đọc CSV nếu chưa cấu hình APPS_SCRIPT_URL
     req = urllib.request.Request(LICENSE_CSV_URL, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=12) as resp:
         raw = resp.read().decode("utf-8", "ignore")
     rows = list(csv.reader(StringIO(raw)))
-    target = key.strip().upper()
-    for row in rows:
+    target = target_key.upper()
+    for i, row in enumerate(rows):
         if not row:
             continue
-        if (row[0] or "").strip().upper() == target:
-            st = (row[1] if len(row) > 1 else "").strip().lower()
-            return "active" if st in ("active", "ok", "1", "duoc") else "blocked"
-    return "notfound"
+        row_key = (row[0] or "").strip().upper()
+        if i == 0 and row_key in ("KEY", "MA KEY", "MÃ KEY", "LICENSE", "LICENSE_KEY"):
+            continue
+        if row_key != target:
+            continue
+        st = (row[1] if len(row) > 1 else "").strip().lower()
+        raw_acc = (row[2] if len(row) > 2 else "").strip()
+        accounts = [s.strip().lower() for s in raw_acc.split(",") if s.strip()]
+        try:
+            max_acc = int((row[3] if len(row) > 3 else "").strip())
+            if max_acc <= 0:
+                max_acc = DEFAULT_MAX_ACC_PER_KEY
+        except ValueError:
+            max_acc = DEFAULT_MAX_ACC_PER_KEY
+        expires = (row[4] if len(row) > 4 else "").strip() or DEFAULT_EXPIRES
+
+        if st not in ("active", "ok", "1", "duoc"):
+            return {"ok": False, "status": "blocked", "used": len(accounts), "max": max_acc, "expires": expires}
+        if _is_expired(expires):
+            return {"ok": False, "status": "expired", "used": len(accounts), "max": max_acc, "expires": expires}
+        if not user_norm:
+            return {"ok": True, "status": "active", "used": len(accounts), "max": max_acc, "expires": expires}
+        if user_norm in accounts:
+            return {"ok": True, "status": "active", "bound": True, "used": len(accounts), "max": max_acc, "expires": expires}
+        if len(accounts) >= max_acc:
+            return {"ok": False, "status": "limit_reached", "used": len(accounts), "max": max_acc, "expires": expires}
+        return {"ok": True, "status": "active", "bound": False, "used": len(accounts), "max": max_acc, "expires": expires}
+
+    return {"ok": False, "status": "notfound", "used": 0, "max": DEFAULT_MAX_ACC_PER_KEY, "expires": DEFAULT_EXPIRES}
+
+
+def fetch_license_status(key: str) -> str:
+    return str(check_or_bind_license(key, action="check").get("status", "notfound"))
 
 
 def course_sequence(start_course_url: str) -> List[str]:
@@ -66,9 +151,13 @@ def course_sequence(start_course_url: str) -> List[str]:
 
 
 class JobState:
-    def __init__(self, job_id: str, key: str):
+    def __init__(self, job_id: str, key: str, username: str):
         self.job_id = job_id
-        self.key = key
+        self.key = key.strip()
+        self.key_norm = key.strip().upper()
+        self.username = username.strip()
+        self.username_norm = username.strip().lower()
+        self.bound = False
         self.status = "running"
         self.stop_event = threading.Event()
         self.logs: List[str] = []
@@ -86,13 +175,18 @@ JOBS: Dict[str, JobState] = {}
 JOBS_LOCK = threading.Lock()
 
 
+def _authorize_job(job: JobState, provided_key: str) -> None:
+    if not provided_key or not hmac.compare_digest(job.key_norm, provided_key.strip().upper()):
+        raise HTTPException(status_code=403, detail="Không có quyền truy cập phiên chạy này")
+
+
 def heartbeat_worker(job: JobState) -> None:
     net_fail = 0
     while not job.stop_event.is_set():
         if job.stop_event.wait(HEARTBEAT_SEC):
             break
         try:
-            st = fetch_license_status(job.key)
+            res = check_or_bind_license(job.key, job.username, action="check")
             net_fail = 0
         except Exception:
             net_fail += 1
@@ -101,8 +195,12 @@ def heartbeat_worker(job: JobState) -> None:
                 job.log("[TIM] Mất kết nối server kiểm tra Key -> dừng tool.")
                 job.stop_event.set()
             continue
-        if st != "active":
-            job.log(f"[TIM] Key không còn hiệu lực ({st}) -> dừng tool.")
+        if not res.get("ok"):
+            job.log(f"[TIM] Key không còn hiệu lực ({_license_error_message(res)}) -> dừng tool.")
+            job.stop_event.set()
+            break
+        if job.bound and not res.get("bound", True):
+            job.log("[TIM] Tài khoản đã bị gỡ khỏi Key trên Google Sheet -> dừng tool.")
             job.stop_event.set()
             break
 
@@ -258,7 +356,6 @@ def study_lesson_api(
 
 
 def run_job_worker(job: JobState, username: str, password: str, course_url: str) -> None:
-    threading.Thread(target=heartbeat_worker, args=(job,), daemon=True).start()
     seq = course_sequence(course_url)
     if not seq:
         job.log("Khóa học không hợp lệ.")
@@ -273,6 +370,25 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
             if not hive_login(client, username, password, job):
                 job.status = "error"
                 return
+
+            if APPS_SCRIPT_URL:
+                try:
+                    bind_res = check_or_bind_license(job.key, username, action="bind")
+                except Exception as exc:
+                    job.log(f"Không thể xác nhận gắn tài khoản vào Key: {exc}")
+                    job.status = "error"
+                    return
+                if not bind_res.get("ok"):
+                    job.log(f"Từ chối chạy: {_license_error_message(bind_res)}")
+                    job.status = "error"
+                    return
+                job.bound = True
+                if bind_res.get("added"):
+                    job.log(
+                        f"Đã gắn tài khoản vào Key ({bind_res.get('used')}/{bind_res.get('max')} acc | HSD: {bind_res.get('expires')})."
+                    )
+
+            threading.Thread(target=heartbeat_worker, args=(job,), daemon=True).start()
 
             course_pos = 0
             attempts: Dict[str, int] = {}
@@ -380,51 +496,77 @@ def get_courses():
 @app.post("/api/check-key")
 def api_check_key(body: KeyCheckRequest):
     try:
-        st = fetch_license_status(body.key)
-        return {"status": st, "valid": st == "active"}
+        res = check_or_bind_license(body.key, action="check")
+        return {
+            "status": res.get("status", "notfound"),
+            "valid": bool(res.get("ok")),
+            "used": res.get("used", 0),
+            "max": res.get("max", DEFAULT_MAX_ACC_PER_KEY),
+            "expires": res.get("expires", DEFAULT_EXPIRES),
+            "detail": "" if res.get("ok") else _license_error_message(res),
+        }
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Lỗi kiểm tra Key: {exc}")
 
 
 @app.post("/api/jobs/start")
 def api_start_job(body: StartJobRequest):
-    st = fetch_license_status(body.key)
-    if st != "active":
-        raise HTTPException(status_code=403, detail=f"Key không hợp lệ ({st})")
+    username_clean = body.username.strip()
+    if not username_clean or not body.password:
+        raise HTTPException(status_code=400, detail="Vui lòng nhập tài khoản và mật khẩu HIVE")
     if body.course_url not in COURSES.values():
         raise HTTPException(status_code=400, detail="Khóa học không hợp lệ")
 
+    try:
+        res = check_or_bind_license(body.key, username_clean, action="check")
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Lỗi kiểm tra Key: {exc}")
+
+    if not res.get("ok"):
+        raise HTTPException(status_code=403, detail=_license_error_message(res))
+
+    key_norm = body.key.strip().upper()
+    user_norm = username_clean.lower()
+    max_acc = int(res.get("max") or DEFAULT_MAX_ACC_PER_KEY)
+
     with JOBS_LOCK:
-        active_count = sum(1 for j in JOBS.values() if j.status == "running")
-        if active_count >= MAX_CONCURRENT_JOBS:
+        running_jobs = [j for j in JOBS.values() if j.status == "running"]
+        if len(running_jobs) >= MAX_CONCURRENT_JOBS:
             raise HTTPException(status_code=429, detail="Server đang quá tải, thử lại sau.")
+        if any(j.username_norm == user_norm for j in running_jobs):
+            raise HTTPException(status_code=409, detail="Tài khoản HIVE này đang chạy ở một phiên khác.")
+        key_running = sum(1 for j in running_jobs if j.key_norm == key_norm)
+        if key_running >= max_acc:
+            raise HTTPException(status_code=429, detail=f"Key này đang chạy tối đa {max_acc} tài khoản cùng lúc.")
         job_id = str(uuid.uuid4())[:8]
-        job = JobState(job_id=job_id, key=body.key)
+        job = JobState(job_id=job_id, key=body.key, username=username_clean)
         JOBS[job_id] = job
 
     threading.Thread(
         target=run_job_worker,
-        args=(job, body.username.strip(), body.password, body.course_url),
+        args=(job, username_clean, body.password, body.course_url),
         daemon=True,
     ).start()
     return {"job_id": job_id, "status": job.status}
 
 
 @app.get("/api/jobs/{job_id}")
-def api_job_status(job_id: str):
+def api_job_status(job_id: str, x_license_key: str = Header(default="")):
     job = JOBS.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiên chạy")
+    _authorize_job(job, x_license_key)
     with job._lock:
         logs = list(job.logs)
     return {"job_id": job.job_id, "status": job.status, "logs": logs}
 
 
 @app.post("/api/jobs/{job_id}/stop")
-def api_stop_job(job_id: str):
+def api_stop_job(job_id: str, x_license_key: str = Header(default="")):
     job = JOBS.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiên chạy")
+    _authorize_job(job, x_license_key)
     job.stop_event.set()
     job.status = "stopped"
     job.log("Đã dừng bởi người dùng.")

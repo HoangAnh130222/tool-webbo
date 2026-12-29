@@ -166,6 +166,11 @@
       controls.style.display = valid ? "block" : "none";
     }
 
+    function currentKeyHeader() {
+      const k = keyInput.value.trim() || localStorage.getItem("cju_web_key") || "";
+      return k ? { "X-License-Key": k } : {};
+    }
+
     async function verifyKey() {
       const k = keyInput.value.trim();
       if (!k) { setKeyState(false, "Chưa nhập Key"); return; }
@@ -179,9 +184,13 @@
         });
         const data = await res.json();
         if (res.ok && data.valid) {
-          setKeyState(true, "Key hợp lệ");
+          const parts = [];
+          if (data.max) parts.push(`${data.used ?? 0}/${data.max} acc`);
+          if (data.expires) parts.push(`HSD: ${data.expires}`);
+          const info = parts.length ? ` (${parts.join(" • ")})` : "";
+          setKeyState(true, "Key hợp lệ" + info);
         } else {
-          setKeyState(false, data.status === "blocked" ? "Key đã bị thu hồi" : "Key không hợp lệ");
+          setKeyState(false, data.detail || (data.status === "blocked" ? "Key đã bị thu hồi" : "Key không hợp lệ"));
         }
       } catch (e) {
         setKeyState(false, "Lỗi kết nối server");
@@ -212,10 +221,15 @@
       if (pollTimer) clearInterval(pollTimer);
       const poll = async () => {
         try {
-          const res = await fetch(`/api/jobs/${jobId}`);
+          const res = await fetch(`/api/jobs/${jobId}`, {
+            headers: currentKeyHeader()
+          });
           if (!res.ok) {
             clearInterval(pollTimer);
-            localStorage.removeItem("cju_web_job_id");
+            pollTimer = null;
+            if (res.status === 404 || res.status === 403) {
+              localStorage.removeItem("cju_web_job_id");
+            }
             return;
           }
           const data = await res.json();
@@ -266,7 +280,10 @@
 
     stopBtn.addEventListener("click", async () => {
       if (!currentJobId) return;
-      await fetch(`/api/jobs/${currentJobId}/stop`, { method: "POST" });
+      await fetch(`/api/jobs/${currentJobId}/stop`, {
+        method: "POST",
+        headers: currentKeyHeader()
+      });
       startPolling(currentJobId);
     });
 
