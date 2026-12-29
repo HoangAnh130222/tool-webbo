@@ -98,6 +98,19 @@
       white-space: pre-wrap;
       word-break: break-word;
     }
+    .support-btn {
+      width: 100%;
+      margin-top: 14px;
+      background: #03a84e;
+      color: #fff;
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      border: none;
+    }
+    .support-btn:hover { background: #028f42; }
   </style>
 </head>
 <body>
@@ -136,6 +149,8 @@
       <span id="job-badge" class="badge" style="display:none;"></span>
       <div id="log-box">Sẵn sàng.</div>
     </div>
+
+    <button id="support-chat-btn" class="support-btn" type="button">💬 Liên hệ Admin</button>
   </div>
 
   <script>
@@ -293,6 +308,14 @@
     });
 
     document.getElementById("check-key-btn").addEventListener("click", verifyKey);
+
+    document.getElementById("support-chat-btn").addEventListener("click", () => {
+      if (window.Tawk_API && typeof window.Tawk_API.maximize === "function") {
+        window.Tawk_API.maximize();
+      } else {
+        alert("Khung chat đang tải, vui lòng thử lại sau vài giây.");
+      }
+    });
 
     startBtn.addEventListener("click", async () => {
       const k = keyInput.value.trim();
