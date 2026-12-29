@@ -26,7 +26,7 @@ LICENSE_CSV_URL = os.environ.get(
 APPS_SCRIPT_URL = os.environ.get("APPS_SCRIPT_URL", "").strip()
 APPS_SCRIPT_SECRET = os.environ.get("APPS_SCRIPT_SECRET", "").strip()
 DEFAULT_MAX_ACC_PER_KEY = int(os.environ.get("DEFAULT_MAX_ACC_PER_KEY", "2"))
-DEFAULT_EXPIRES = os.environ.get("DEFAULT_EXPIRES", "2050-12-31").strip()
+DEFAULT_EXPIRES = os.environ.get("DEFAULT_EXPIRES", "31/12/2050").strip()
 HEARTBEAT_SEC = 60
 NETWORK_GRACE = 3
 MAX_CONCURRENT_JOBS = int(os.environ.get("MAX_CONCURRENT_JOBS", "20"))
@@ -52,10 +52,10 @@ def _is_expired(raw: str) -> bool:
     s = (raw or "").strip()
     if not s:
         return False
-    normalized = s.replace("/", "-")
-    for fmt in ("%Y-%m-%d", "%d-%m-%Y"):
+    token = s.replace("/", "-").split()[0]
+    for fmt in ("%d-%m-%Y", "%Y-%m-%d"):
         try:
-            d = datetime.datetime.strptime(normalized[:10], fmt).date()
+            d = datetime.datetime.strptime(token, fmt).date()
             return datetime.date.today() > d
         except ValueError:
             continue
