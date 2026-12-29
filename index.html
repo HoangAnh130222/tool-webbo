@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CJU HIVE Auto - Web Panel</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f3f5f8;
+      color: #1f2328;
+    }
+    .card {
+      max-width: 520px;
+      margin: 0 auto;
+      background: #fff;
+      border-radius: 14px;
+      box-shadow: 0 6px 24px rgba(0,0,0,0.08);
+      padding: 18px;
+    }
+    h1 {
+      margin: 0 0 4px;
+      font-size: 19px;
+      color: #0969da;
+    }
+    .sub {
+      margin: 0 0 16px;
+      font-size: 13px;
+      color: #57606a;
+    }
+    .section {
+      margin-bottom: 14px;
+      padding-top: 12px;
+      border-top: 1px solid #eaeef2;
+    }
+    label {
+      display: block;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    input, select {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #d0d7de;
+      border-radius: 8px;
+      font-size: 14px;
+      margin-bottom: 10px;
+      background: #fff;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+    }
+    button {
+      padding: 10px 14px;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-primary { background: #0969da; color: #fff; flex: 1; }
+    .btn-danger { background: #cf222e; color: #fff; flex: 1; }
+    .btn-outline { background: #dbeafe; color: #0969da; white-space: nowrap; }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      margin-bottom: 10px;
+    }
+    .badge.ok { background: #dafbe1; color: #1a7f37; }
+    .badge.err { background: #ffebe9; color: #cf222e; }
+    .badge.run { background: #ddf4ff; color: #0969da; }
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      color: #57606a;
+      margin-bottom: 12px;
+    }
+    .check-row input { width: auto; margin: 0; }
+    #log-box {
+      background: #0d1117;
+      color: #c9d1d9;
+      font-family: ui-monospace, monospace;
+      font-size: 12px;
+      padding: 10px;
+      border-radius: 8px;
+      height: 220px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>⚡ CJU HIVE Auto (Web)</h1>
+    <p class="sub">Chạy trên server — điện thoại tắt màn hình vẫn tự học.</p>
+
+    <div>
+      <span id="key-badge" class="badge err">🔑 Chưa nhập Key</span>
+      <div class="row">
+        <input id="key-input" type="text" placeholder="Nhập Key kích hoạt..." style="margin-bottom:0;" />
+        <button id="check-key-btn" class="btn-outline" type="button">Kiểm tra</button>
+      </div>
+    </div>
+
+    <div id="controls" class="section" style="display:none;">
+      <label for="user-input">Tài khoản HIVE</label>
+      <input id="user-input" type="text" placeholder="Mã sinh viên / tài khoản" />
+
+      <label for="pass-input">Mật khẩu HIVE</label>
+      <input id="pass-input" type="password" placeholder="Mật khẩu" />
+
+      <label class="check-row">
+        <input id="remember-check" type="checkbox" />
+        Ghi nhớ tài khoản trên trình duyệt này
+      </label>
+
+      <label for="course-select">Mục TOPIK</label>
+      <select id="course-select"></select>
+
+      <div class="row" style="margin-bottom:12px;">
+        <button id="start-btn" class="btn-primary" type="button">▶ Bắt đầu học</button>
+        <button id="stop-btn" class="btn-danger" type="button" style="display:none;">■ Dừng</button>
+      </div>
+
+      <span id="job-badge" class="badge" style="display:none;"></span>
+      <div id="log-box">Sẵn sàng.</div>
+    </div>
+  </div>
+
+  <script>
+    const keyInput = document.getElementById("key-input");
+    const keyBadge = document.getElementById("key-badge");
+    const controls = document.getElementById("controls");
+    const userInput = document.getElementById("user-input");
+    const passInput = document.getElementById("pass-input");
+    const rememberCheck = document.getElementById("remember-check");
+    const courseSelect = document.getElementById("course-select");
+    const startBtn = document.getElementById("start-btn");
+    const stopBtn = document.getElementById("stop-btn");
+    const jobBadge = document.getElementById("job-badge");
+    const logBox = document.getElementById("log-box");
+
+    let pollTimer = null;
+    let currentJobId = localStorage.getItem("cju_web_job_id") || "";
+
+    async function loadCourses() {
+      const res = await fetch("/api/courses");
+      const list = await res.json();
+      courseSelect.innerHTML = list.map(c => `<option value="${c.url}">${c.name}</option>`).join("");
+    }
+
+    function setKeyState(valid, text) {
+      keyBadge.className = "badge " + (valid ? "ok" : "err");
+      keyBadge.textContent = (valid ? "✅ " : "🔑 ") + text;
+      controls.style.display = valid ? "block" : "none";
+    }
+
+    async function verifyKey() {
+      const k = keyInput.value.trim();
+      if (!k) { setKeyState(false, "Chưa nhập Key"); return; }
+      localStorage.setItem("cju_web_key", k);
+      keyBadge.textContent = "⏳ Đang kiểm tra...";
+      try {
+        const res = await fetch("/api/check-key", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ key: k })
+        });
+        const data = await res.json();
+        if (res.ok && data.valid) {
+          setKeyState(true, "Key hợp lệ");
+        } else {
+          setKeyState(false, data.status === "blocked" ? "Key đã bị thu hồi" : "Key không hợp lệ");
+        }
+      } catch (e) {
+        setKeyState(false, "Lỗi kết nối server");
+      }
+    }
+
+    function updateJobUI(status, logs) {
+      jobBadge.style.display = "inline-block";
+      if (status === "running") {
+        jobBadge.className = "badge run";
+        jobBadge.textContent = "● Đang chạy trên server";
+        startBtn.style.display = "none";
+        stopBtn.style.display = "block";
+      } else {
+        jobBadge.className = "badge " + (status === "completed" ? "ok" : "err");
+        jobBadge.textContent = status === "completed" ? "✔ Đã hoàn thành" : (status === "stopped" ? "■ Đã dừng" : "✖ Lỗi");
+        startBtn.style.display = "block";
+        stopBtn.style.display = "none";
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+      }
+      if (Array.isArray(logs)) {
+        logBox.textContent = logs.join("\n") || "Chưa có log...";
+        logBox.scrollTop = logBox.scrollHeight;
+      }
+    }
+
+    function startPolling(jobId) {
+      if (pollTimer) clearInterval(pollTimer);
+      const poll = async () => {
+        try {
+          const res = await fetch(`/api/jobs/${jobId}`);
+          if (!res.ok) {
+            clearInterval(pollTimer);
+            localStorage.removeItem("cju_web_job_id");
+            return;
+          }
+          const data = await res.json();
+          updateJobUI(data.status, data.logs);
+        } catch (e) {}
+      };
+      poll();
+      pollTimer = setInterval(poll, 2000);
+    }
+
+    document.getElementById("check-key-btn").addEventListener("click", verifyKey);
+
+    startBtn.addEventListener("click", async () => {
+      const k = keyInput.value.trim();
+      const u = userInput.value.trim();
+      const p = passInput.value;
+      if (!u || !p) { alert("Vui lòng nhập tài khoản và mật khẩu HIVE."); return; }
+
+      if (rememberCheck.checked) {
+        localStorage.setItem("cju_web_remember", "1");
+        localStorage.setItem("cju_web_user", u);
+        localStorage.setItem("cju_web_pass", p);
+      } else {
+        localStorage.removeItem("cju_web_remember");
+        localStorage.removeItem("cju_web_user");
+        localStorage.removeItem("cju_web_pass");
+      }
+
+      startBtn.disabled = true;
+      try {
+        const res = await fetch("/api/jobs/start", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ key: k, username: u, password: p, course_url: courseSelect.value })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          alert(data.detail || "Không thể khởi động");
+          return;
+        }
+        currentJobId = data.job_id;
+        localStorage.setItem("cju_web_job_id", currentJobId);
+        startPolling(currentJobId);
+      } finally {
+        startBtn.disabled = false;
+      }
+    });
+
+    stopBtn.addEventListener("click", async () => {
+      if (!currentJobId) return;
+      await fetch(`/api/jobs/${currentJobId}/stop`, { method: "POST" });
+      startPolling(currentJobId);
+    });
+
+    // Init
+    (async () => {
+      await loadCourses();
+      const savedKey = localStorage.getItem("cju_web_key") || "";
+      if (savedKey) {
+        keyInput.value = savedKey;
+        await verifyKey();
+      }
+      if (localStorage.getItem("cju_web_remember") === "1") {
+        rememberCheck.checked = true;
+        userInput.value = localStorage.getItem("cju_web_user") || "";
+        passInput.value = localStorage.getItem("cju_web_pass") || "";
+      }
+      if (currentJobId) startPolling(currentJobId);
+    })();
+  </script>
+</body>
+</html>
