@@ -310,8 +310,20 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
 
 
 app = FastAPI(title="CJU HIVE Auto - Termux API Server")
-STATIC_DIR = Path(__file__).parent / "static"
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+BASE_DIR = Path(__file__).parent
+STATIC_DIR = BASE_DIR / "static"
+if STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+def _index_file() -> Path:
+    in_static = STATIC_DIR / "index.html"
+    if in_static.is_file():
+        return in_static
+    in_root = BASE_DIR / "index.html"
+    if in_root.is_file():
+        return in_root
+    raise HTTPException(status_code=404, detail="Không tìm thấy file index.html")
 
 
 class KeyCheckRequest(BaseModel):
@@ -327,7 +339,7 @@ class StartJobRequest(BaseModel):
 
 @app.get("/")
 def index():
-    return FileResponse(str(STATIC_DIR / "index.html"))
+    return FileResponse(str(_index_file()))
 
 
 @app.get("/api/courses")
