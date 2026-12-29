@@ -21,7 +21,7 @@ from pydantic import BaseModel
 
 LICENSE_CSV_URL = os.environ.get(
     "LICENSE_CSV_URL",
-    "https://docs.google.com/spreadsheets/d/1lXdXGCs6ldQnYRrfGuWVyVDu236hes9bVMiZICcV8a4/export?format=csv&gid=0",
+    "https://docs.google.com/spreadsheets/d/1BSKOIAazt_OWCq-qg10Xtlb3L-j6OqpL1saFwBv5InI/export?format=csv&gid=0",
 )
 APPS_SCRIPT_URL = os.environ.get("APPS_SCRIPT_URL", "").strip()
 APPS_SCRIPT_SECRET = os.environ.get("APPS_SCRIPT_SECRET", "").strip()
@@ -79,7 +79,7 @@ def _license_error_message(res: Dict[str, Any]) -> str:
 
 def check_or_bind_license(key: str, username: str = "", action: str = "check") -> Dict[str, Any]:
     target_key = key.strip()
-    user_norm = username.strip().lower()
+    user_norm = username.strip().upper()
 
     if APPS_SCRIPT_URL:
         payload = {
@@ -114,7 +114,7 @@ def check_or_bind_license(key: str, username: str = "", action: str = "check") -
             continue
         st = (row[1] if len(row) > 1 else "").strip().lower()
         raw_acc = (row[2] if len(row) > 2 else "").strip()
-        accounts = [s.strip().lower() for s in raw_acc.split(",") if s.strip()]
+        accounts = [s.strip().upper() for s in raw_acc.split(",") if s.strip()]
         try:
             max_acc = int((row[3] if len(row) > 3 else "").strip())
             if max_acc <= 0:
@@ -151,17 +151,26 @@ def course_sequence(start_course_url: str) -> List[str]:
 
 
 class JobState:
-    def __init__(self, job_id: str, key: str, username: str):
+    def __init__(self, job_id: str, key: str, username: str, license_info: Dict[str, Any] = None):
         self.job_id = job_id
         self.key = key.strip()
         self.key_norm = key.strip().upper()
         self.username = username.strip()
-        self.username_norm = username.strip().lower()
+        self.username_norm = username.strip().upper()
         self.bound = False
+        self.license_info: Dict[str, Any] = dict(license_info or {})
         self.status = "running"
         self.stop_event = threading.Event()
         self.logs: List[str] = []
         self._lock = threading.Lock()
+
+    def set_license_info(self, res: Dict[str, Any]) -> None:
+        with self._lock:
+            self.license_info = {
+                "used": res.get("used", 0),
+                "max": res.get("max", DEFAULT_MAX_ACC_PER_KEY),
+                "expires": res.get("expires", DEFAULT_EXPIRES),
+            }
 
     def log(self, message: str) -> None:
         line = time.strftime("[%H:%M:%S] ") + str(message)
@@ -199,6 +208,7 @@ def heartbeat_worker(job: JobState) -> None:
             job.log(f"[TIM] Key không còn hiệu lực ({_license_error_message(res)}) -> dừng tool.")
             job.stop_event.set()
             break
+        job.set_license_info(res)
         if job.bound and not res.get("bound", True):
             job.log("[TIM] Tài khoản đã bị gỡ khỏi Key trên Google Sheet -> dừng tool.")
             job.stop_event.set()
@@ -383,6 +393,7 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                     job.status = "error"
                     return
                 job.bound = True
+                job.set_license_info(bind_res)
                 if bind_res.get("added"):
                     job.log(
                         f"Đã gắn tài khoản vào Key ({bind_res.get('used')}/{bind_res.get('max')} acc | HSD: {bind_res.get('expires')})."
@@ -526,7 +537,7 @@ def api_start_job(body: StartJobRequest):
         raise HTTPException(status_code=403, detail=_license_error_message(res))
 
     key_norm = body.key.strip().upper()
-    user_norm = username_clean.lower()
+    user_norm = username_clean.upper()
     max_acc = int(res.get("max") or DEFAULT_MAX_ACC_PER_KEY)
 
     with JOBS_LOCK:
@@ -539,7 +550,16 @@ def api_start_job(body: StartJobRequest):
         if key_running >= max_acc:
             raise HTTPException(status_code=429, detail=f"Key này đang chạy tối đa {max_acc} tài khoản cùng lúc.")
         job_id = str(uuid.uuid4())[:8]
-        job = JobState(job_id=job_id, key=body.key, username=username_clean)
+        job = JobState(
+            job_id=job_id,
+            key=body.key,
+            username=username_clean,
+            license_info={
+                "used": res.get("used", 0),
+                "max": max_acc,
+                "expires": res.get("expires", DEFAULT_EXPIRES),
+            },
+        )
         JOBS[job_id] = job
 
     threading.Thread(
@@ -558,7 +578,8 @@ def api_job_status(job_id: str, x_license_key: str = Header(default="")):
     _authorize_job(job, x_license_key)
     with job._lock:
         logs = list(job.logs)
-    return {"job_id": job.job_id, "status": job.status, "logs": logs}
+        license_info = dict(job.license_info)
+    return {"job_id": job.job_id, "status": job.status, "logs": logs, "license": license_info}
 
 
 @app.post("/api/jobs/{job_id}/stop")

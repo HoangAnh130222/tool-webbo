@@ -153,6 +153,7 @@
 
     let pollTimer = null;
     let currentJobId = localStorage.getItem("cju_web_job_id") || "";
+    let lastKeyRefresh = 0;
 
     async function loadCourses() {
       const res = await fetch("/api/courses");
@@ -171,10 +172,37 @@
       return k ? { "X-License-Key": k } : {};
     }
 
+    function formatKeyInfo(data) {
+      const parts = [];
+      if (data && data.max) parts.push(`${data.used ?? 0}/${data.max} acc`);
+      if (data && data.expires) parts.push(`HSD: ${data.expires}`);
+      return parts.length ? ` (${parts.join(" • ")})` : "";
+    }
+
+    async function refreshKeyInfo() {
+      const k = keyInput.value.trim();
+      if (!k) return;
+      lastKeyRefresh = Date.now();
+      try {
+        const res = await fetch("/api/check-key", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ key: k })
+        });
+        const data = await res.json();
+        if (res.ok && data.valid) {
+          setKeyState(true, "Key hợp lệ" + formatKeyInfo(data));
+        } else if (res.ok) {
+          setKeyState(false, data.detail || "Key không hợp lệ");
+        }
+      } catch (e) {}
+    }
+
     async function verifyKey() {
       const k = keyInput.value.trim();
       if (!k) { setKeyState(false, "Chưa nhập Key"); return; }
       localStorage.setItem("cju_web_key", k);
+      lastKeyRefresh = Date.now();
       keyBadge.textContent = "⏳ Đang kiểm tra...";
       try {
         const res = await fetch("/api/check-key", {
@@ -184,11 +212,7 @@
         });
         const data = await res.json();
         if (res.ok && data.valid) {
-          const parts = [];
-          if (data.max) parts.push(`${data.used ?? 0}/${data.max} acc`);
-          if (data.expires) parts.push(`HSD: ${data.expires}`);
-          const info = parts.length ? ` (${parts.join(" • ")})` : "";
-          setKeyState(true, "Key hợp lệ" + info);
+          setKeyState(true, "Key hợp lệ" + formatKeyInfo(data));
         } else {
           setKeyState(false, data.detail || (data.status === "blocked" ? "Key đã bị thu hồi" : "Key không hợp lệ"));
         }
@@ -197,8 +221,11 @@
       }
     }
 
-    function updateJobUI(status, logs) {
+    function updateJobUI(status, logs, license) {
       jobBadge.style.display = "inline-block";
+      if (license && license.max && keyBadge.classList.contains("ok")) {
+        keyBadge.textContent = "✅ Key hợp lệ" + formatKeyInfo(license);
+      }
       if (status === "running") {
         jobBadge.className = "badge run";
         jobBadge.textContent = "● Đang chạy trên server";
@@ -219,6 +246,7 @@
 
     function startPolling(jobId) {
       if (pollTimer) clearInterval(pollTimer);
+      let wasRunning = false;
       const poll = async () => {
         try {
           const res = await fetch(`/api/jobs/${jobId}`, {
@@ -233,12 +261,23 @@
             return;
           }
           const data = await res.json();
-          updateJobUI(data.status, data.logs);
+          const prevRunning = wasRunning;
+          wasRunning = data.status === "running";
+          updateJobUI(data.status, data.logs, data.license);
+          if (prevRunning && !wasRunning) {
+            refreshKeyInfo();
+          }
         } catch (e) {}
       };
       poll();
       pollTimer = setInterval(poll, 2000);
     }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && keyInput.value.trim() && Date.now() - lastKeyRefresh > 15000) {
+        refreshKeyInfo();
+      }
+    });
 
     document.getElementById("check-key-btn").addEventListener("click", verifyKey);
 
