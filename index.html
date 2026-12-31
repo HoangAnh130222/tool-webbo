@@ -382,7 +382,7 @@
         }
         const lPct = Math.min(100, Math.round((curSec / p.target_sec) * 100));
         lessonProgWrap.style.display = "block";
-        lessonProgLabel.textContent = `Đang học bài ${p.lesson_id}`;
+        lessonProgLabel.textContent = `Đang học ${p.lesson_label || ("Bài " + p.lesson_id)}`;
         lessonProgMeta.textContent = `${lPct}%`;
         lessonProgFill.style.width = `${lPct}%`;
       } else {

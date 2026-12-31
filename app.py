@@ -232,11 +232,18 @@ def parse_lessons_from_html(html: str) -> List[Dict]:
             continue
         parent = btn.find_parent("li") or btn.find_parent(class_="top") or btn.find_parent(class_="lst") or btn.parent
         rate = -1
+        title = ""
         if parent:
-            mm = re.search(r"(\d{1,3})\s*%", parent.get_text(" ", strip=True))
+            txt = parent.get_text(" ", strip=True)
+            mm = re.search(r"(\d{1,3})\s*%", txt)
             if mm:
                 rate = int(mm.group(1))
-        out.append({"id": m.group(1), "rate": rate})
+            # Tách tên ngắn của bài (vd "1교시 1강"), bỏ phần nút bấm & thống kê phía sau
+            head = re.split(r"온라인\s*학습|학습자료|진도율|출결|체크횟수|학습횟수|학습시간|\d{1,3}\s*%", txt)[0]
+            head = re.sub(r"\s+", " ", head).strip(" -|:")
+            if head and len(head) <= 35:
+                title = head
+        out.append({"id": m.group(1), "rate": rate, "num": len(out) + 1, "title": title})
     return out
 
 
@@ -414,7 +421,9 @@ def study_lesson_api(
     course_active_seq: str,
     job: JobState,
     lesson_rate: int = -1,
+    lesson_label: str = "",
 ) -> None:
+    label = lesson_label or f"Bài {org_seq}"
     ajax_headers = {
         "X-Requested-With": "XMLHttpRequest",
         "Referer": f"{CLASSROOM_URL}?currentMenuId=&courseApplySeq={course_apply_seq}&courseActiveSeq={course_active_seq}",
@@ -558,12 +567,13 @@ def study_lesson_api(
     init_pct = min(100, int(round((init_elapsed_sec / target_sec) * 100))) if target_sec > 0 else 0
     job.set_progress(
         lesson_id=org_seq,
+        lesson_label=label,
         lesson_pct=init_pct,
         elapsed_sec=init_elapsed_sec,
         target_sec=target_sec,
     )
     rate_note = f" (đã có {lesson_rate}%)" if lesson_rate > 0 else ""
-    job.log(f"Đang học bài {org_seq}{rate_note}...")
+    job.log(f"Đang học {label}{rate_note}...")
 
     # Lấy toàn bộ API.learningData.* từ popup_html (nếu có)
     learning_data: Dict[str, str] = {}
@@ -613,6 +623,7 @@ def study_lesson_api(
                 pct = min(100, int(round((cur_sec / target_sec) * 100))) if target_sec > 0 else 0
                 job.set_progress(
                     lesson_id=org_seq,
+                    lesson_label=label,
                     lesson_pct=pct,
                     elapsed_sec=cur_sec,
                     target_sec=target_sec,
@@ -634,7 +645,7 @@ def study_lesson_api(
             timeout=15,
         )
         if not job.stop_event.is_set():
-            job.log(f"✔ Hoàn thành phiên học bài {org_seq}.")
+            job.log(f"✔ Hoàn thành {label}.")
     except Exception:
         pass
 
@@ -734,8 +745,18 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
 
                 target = todo[0]
                 attempts[target["id"]] = attempts.get(target["id"], 0) + 1
-                job.log(f"Đang học bài ID: {target['id']} (Thử {attempts[target['id']]}/{MAX_ATTEMPT})")
-                study_lesson_api(client, target["id"], c_seq, a_seq, job, lesson_rate=target.get("rate", -1))
+                lbl = f"Bài {target.get('num', '?')}/{len(lessons)}"
+                if target.get("title"):
+                    lbl += f" ({target['title']})"
+                study_lesson_api(
+                    client,
+                    target["id"],
+                    c_seq,
+                    a_seq,
+                    job,
+                    lesson_rate=target.get("rate", -1),
+                    lesson_label=lbl,
+                )
                 if job.stop_event.wait(2):
                     break
 
