@@ -1,6 +1,7 @@
 import csv
 import datetime
 import hmac
+import html as html_lib
 import os
 import re
 import threading
@@ -42,9 +43,9 @@ COMMIT_URL = f"{BASE_URL}/learning/api/simple/commit.do"
 TERMINATE_URL = f"{BASE_URL}/learning/api/simple/terminate.do"
 
 COURSES = {
-    "[300시간] TOPIK 1급 (11779329)": f"{BASE_URL}/usr/classroom/main.do?currentMenuId=&courseApplySeq=11779329&courseActiveSeq=141449",
-    "[300시간] TOPIK 2급 (11780241)": f"{BASE_URL}/usr/classroom/main.do?currentMenuId=&courseApplySeq=11780241&courseActiveSeq=141451",
-    "[300시간] TOPIK 3급 (11781153)": f"{BASE_URL}/usr/classroom/main.do?currentMenuId=&courseApplySeq=11781153&courseActiveSeq=141453",
+    "[300시간] TOPIK 1급": f"{BASE_URL}/usr/classroom/main.do?currentMenuId=&courseApplySeq=11779329&courseActiveSeq=141449",
+    "[300시간] TOPIK 2급": f"{BASE_URL}/usr/classroom/main.do?currentMenuId=&courseApplySeq=11780241&courseActiveSeq=141451",
+    "[300시간] TOPIK 3급": f"{BASE_URL}/usr/classroom/main.do?currentMenuId=&courseApplySeq=11781153&courseActiveSeq=141453",
 }
 
 
@@ -279,38 +280,58 @@ def _resolve_user_courses(client: httpx.Client, seq: List[str], job: JobState) -
     """Tự động lấy courseApplySeq / courseActiveSeq của chính tài khoản đang đăng nhập từ trang tổng quan HIVE."""
     try:
         dash_resp = client.get(f"{BASE_URL}/usr/member/stu/dash/detail.do", follow_redirects=True, timeout=20)
-        html = dash_resp.text or ""
+        raw_html = dash_resp.text or ""
+        html = html_lib.unescape(raw_html)
     except Exception:
         return seq
 
     found_by_active: Dict[str, str] = {}
     found_pairs: List[tuple[str, str, str]] = []
 
+    def _add_pair(apply_id: str, active_id: str, start: int, end: int) -> None:
+        if not apply_id or not active_id:
+            return
+        if active_id not in found_by_active:
+            found_by_active[active_id] = apply_id
+        ctx = html[max(0, start - 400):min(len(html), end + 400)]
+        found_pairs.append((apply_id, active_id, ctx))
+
     # Pattern 1: doClassroom({ courseApplySeq: '...', courseActiveSeq: '...' })
     for m in re.finditer(r"doClassroom\s*\(\s*\{([^}]+)\}", html):
         block = m.group(1)
-        m_apply = re.search(r"courseApplySeq\s*:\s*['\"]?(\d+)", block)
-        m_active = re.search(r"courseActiveSeq\s*:\s*['\"]?(\d+)", block)
+        m_apply = re.search(r"courseApplySeq['\"]?\s*:\s*['\"]?(\d+)", block)
+        m_active = re.search(r"courseActiveSeq['\"]?\s*:\s*['\"]?(\d+)", block)
         if m_apply and m_active:
-            apply_id, active_id = m_apply.group(1), m_active.group(1)
-            found_by_active[active_id] = apply_id
-            ctx = html[max(0, m.start() - 400):min(len(html), m.end() + 400)]
-            found_pairs.append((apply_id, active_id, ctx))
+            _add_pair(m_apply.group(1), m_active.group(1), m.start(), m.end())
 
-    # Pattern 2: URL query params courseApplySeq=...&courseActiveSeq=...
+    # Pattern 2: doClassroom('11779275', '141449', ...)
+    for m in re.finditer(r"doClassroom\s*\(\s*['\"]?(\d{5,})['\"]?\s*,\s*['\"]?(\d{4,})['\"]?", html):
+        _add_pair(m.group(1), m.group(2), m.start(), m.end())
+
+    # Pattern 3: URL query params courseApplySeq=...&courseActiveSeq=...
     for m in re.finditer(
         r"(?:courseApplySeq=(\d+)[^\"'\s>]{0,80}courseActiveSeq=(\d+)|courseActiveSeq=(\d+)[^\"'\s>]{0,80}courseApplySeq=(\d+))",
         html,
     ):
         apply_id = m.group(1) or m.group(4)
         active_id = m.group(2) or m.group(3)
-        if apply_id and active_id and active_id not in found_by_active:
-            found_by_active[active_id] = apply_id
-            ctx = html[max(0, m.start() - 400):min(len(html), m.end() + 400)]
-            found_pairs.append((apply_id, active_id, ctx))
+        _add_pair(apply_id, active_id, m.start(), m.end())
+
+    # Pattern 4: Các cặp key-value gần nhau trong HTML/JS (vd JSON hoặc input/data-attr)
+    for m in re.finditer(
+        r"courseApplySeq['\"]?\s*[:=]\s*['\"]?(\d+)[\s\S]{0,120}?courseActiveSeq['\"]?\s*[:=]\s*['\"]?(\d+)",
+        html,
+    ):
+        _add_pair(m.group(1), m.group(2), m.start(), m.end())
 
     if not found_pairs:
-        job.log(f"[MÔN HỌC] Không tự đọc được courseApplySeq trên trang tổng quan (HTML {len(html)} ký tự), dùng mặc định.")
+        hint = ""
+        m_dbg = re.search(r"(doClassroom\s*\([^)]{0,120}\)|141449)", html)
+        if m_dbg:
+            s_idx = max(0, m_dbg.start() - 60)
+            e_idx = min(len(html), m_dbg.end() + 80)
+            hint = " | Mẫu: " + re.sub(r"\s+", " ", html[s_idx:e_idx])
+        job.log(f"[MÔN HỌC] Không tự đọc được courseApplySeq trên trang tổng quan (HTML {len(html)} ký tự){hint}")
         return seq
 
     resolved: List[str] = []
