@@ -10,7 +10,7 @@ import urllib.request
 import uuid
 from io import StringIO
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -367,6 +367,20 @@ def _resolve_user_courses(client: httpx.Client, seq: List[str], job: JobState) -
     return resolved
 
 
+def _safe_json(resp: httpx.Response, step_name: str, job: JobState) -> Optional[Dict[str, Any]]:
+    text = (resp.text or "").strip()
+    if not text:
+        job.log(f"[API] {step_name} trả về rỗng (HTTP {resp.status_code}).")
+        return None
+    try:
+        data = resp.json()
+        return data if isinstance(data, dict) else None
+    except Exception:
+        snippet = re.sub(r"\s+", " ", text[:140])
+        job.log(f"[API] {step_name} không trả về JSON (HTTP {resp.status_code}): {snippet}")
+        return None
+
+
 def study_lesson_api(
     client: httpx.Client,
     org_seq: str,
@@ -374,6 +388,10 @@ def study_lesson_api(
     course_active_seq: str,
     job: JobState,
 ) -> None:
+    ajax_headers = {
+        "X-Requested-With": "XMLHttpRequest",
+        "Referer": f"{CLASSROOM_URL}?currentMenuId=&courseApplySeq={course_apply_seq}&courseActiveSeq={course_active_seq}",
+    }
     item_res = client.post(
         ITEM_LIST_URL,
         data={
@@ -388,9 +406,15 @@ def study_lesson_api(
             "courseActiveSeq": course_active_seq,
             "currentMenuId": "",
         },
+        headers=ajax_headers,
         timeout=20,
     )
-    item_data = item_res.json()
+    item_data = _safe_json(item_res, "item/list/json.do", job)
+    if not item_data:
+        return
+    if item_data.get("studyUse") and item_data.get("studyUse") != "Y":
+        job.log(f"Bài {org_seq} không thể học: {item_data.get('message') or item_data.get('studyUse')}")
+        return
     items = item_data.get("itemList") or []
     if not items:
         job.log(f"Không tìm thấy itemSeq cho bài {org_seq}.")
@@ -416,9 +440,12 @@ def study_lesson_api(
             "courseIdResume": "",
             "completionType": "COMPLETION_TYPE::PROGRESS",
         },
+        headers=ajax_headers,
         timeout=20,
     )
-    init_json = init_res.json()
+    init_json = _safe_json(init_res, "initialize.do", job)
+    if not init_json:
+        return
     vo = init_json.get("UILcmsSimpleLearningVO") or {}
     dm = init_json.get("dataModel") or {}
     access_token = vo.get("accessToken", "")
@@ -455,7 +482,7 @@ def study_lesson_api(
             "cmi.study_time": str(cur_duration),
         }
         try:
-            c_res = client.post(COMMIT_URL, data=payload, timeout=15)
+            c_res = client.post(COMMIT_URL, data=payload, headers=ajax_headers, timeout=15)
             job.log(f"[API] Commit ({elapsed}/{remaining_sec}s): HTTP {c_res.status_code}")
         except Exception as exc:
             job.log(f"[API] Lỗi commit: {exc}")
@@ -470,6 +497,7 @@ def study_lesson_api(
                 "applyId": course_apply_seq,
                 "accessToken": access_token,
             },
+            headers=ajax_headers,
             timeout=15,
         )
     except Exception:
