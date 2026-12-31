@@ -381,12 +381,26 @@ def _safe_json(resp: httpx.Response, step_name: str, job: JobState) -> Optional[
         return None
 
 
+def _parse_dm_ms(val: Any) -> int:
+    s = str(val or "").strip()
+    if not s:
+        return 0
+    if re.fullmatch(r"\d+(?:\.\d+)?", s):
+        return int(float(s))
+    m = re.fullmatch(r"(\d+):(\d{1,2}):(\d{1,2}(?:\.\d+)?)", s)
+    if m:
+        h, mn, sec = int(m.group(1)), int(m.group(2)), float(m.group(3))
+        return int((h * 3600 + mn * 60 + sec) * 1000)
+    return 0
+
+
 def study_lesson_api(
     client: httpx.Client,
     org_seq: str,
     course_apply_seq: str,
     course_active_seq: str,
     job: JobState,
+    lesson_rate: int = -1,
 ) -> None:
     ajax_headers = {
         "X-Requested-With": "XMLHttpRequest",
@@ -471,23 +485,26 @@ def study_lesson_api(
         return default
 
     start_ms = int(time.time() * 1000)
+    course_id_val = _pick_param("courseId", course_active_seq)
+    apply_id_val = _pick_param("applyId", course_apply_seq)
+    popup_headers = {
+        "X-Requested-With": "XMLHttpRequest",
+        "Referer": f"{BASE_URL}/learning/simple/popup.do",
+    }
     init_res = client.post(
         INIT_URL,
         data={
             "organizationSeq": org_seq,
             "itemSeq": item_seq,
-            "courseId": _pick_param("courseId", course_active_seq),
-            "applyId": _pick_param("applyId", course_apply_seq),
+            "courseId": course_id_val,
+            "applyId": apply_id_val,
             "startTime": _pick_param("startTime", str(start_ms)),
             "contentTypeCd": _pick_param("contentTypeCd", "CONTENTS_TYPE::OER"),
             "accessToken": _pick_param("accessToken", ""),
             "courseIdResume": _pick_param("courseIdResume", ""),
             "completionType": _pick_param("completionType", "COMPLETION_TYPE::PROGRESS"),
         },
-        headers={
-            "X-Requested-With": "XMLHttpRequest",
-            "Referer": f"{BASE_URL}/learning/simple/popup.do",
-        },
+        headers=popup_headers,
         timeout=20,
     )
     init_json = _safe_json(init_res, "initialize.do", job)
@@ -496,7 +513,6 @@ def study_lesson_api(
     vo = init_json.get("UILcmsSimpleLearningVO") or {}
     dm = init_json.get("dataModel") or {}
     access_token = vo.get("accessToken", "")
-    prev_session_ms = int(dm.get("cmi.session_time") or 0)
     daily_seq = str(dm.get("etc.daily_progress_seq") or "")
 
     if dm.get("cmi.completion_status") == "completed":
@@ -505,8 +521,25 @@ def study_lesson_api(
 
     # HIVE view.do checks 25m (1500s) -> 0.5 and 50m (3000s) -> 1.0
     target_total_ms = 50 * 60 * 1000
+    dm_time_ms = max(
+        _parse_dm_ms(dm.get("cmi.total_time")),
+        _parse_dm_ms(dm.get("cmi.study_time")),
+        _parse_dm_ms(dm.get("cmi.duration_time")),
+        _parse_dm_ms(dm.get("cmi.session_time")),
+    )
+    pm_ms = 0
+    try:
+        pm_val = float(dm.get("cmi.progress_measure") or 0)
+        if 0 < pm_val < 1:
+            pm_ms = int(pm_val * target_total_ms)
+    except (TypeError, ValueError):
+        pass
+    rate_ms = int((lesson_rate / 100.0) * target_total_ms) if 0 < lesson_rate < DONE_RATE else 0
+    prev_session_ms = min(target_total_ms, max(dm_time_ms, pm_ms, rate_ms))
+
     remaining_sec = max(10, int((target_total_ms - prev_session_ms) / 1000) + 5)
-    job.log(f"Đang học bài {org_seq} (item {item_seq}), cần thêm ~{remaining_sec // 60} phút...")
+    rate_note = f" (đã có {lesson_rate}%)" if lesson_rate > 0 else ""
+    job.log(f"Đang học bài {org_seq} (item {item_seq}){rate_note}, cần thêm ~{max(1, remaining_sec // 60)} phút...")
 
     elapsed = 0
     while elapsed < remaining_sec and not job.stop_event.is_set():
@@ -520,17 +553,25 @@ def study_lesson_api(
         payload = {
             "organizationSeq": org_seq,
             "itemSeq": item_seq,
-            "courseId": course_active_seq,
-            "applyId": course_apply_seq,
+            "courseId": course_id_val,
+            "applyId": apply_id_val,
             "accessToken": access_token,
             "etc.daily_progress_seq": daily_seq,
             "cmi.progress_measure": progress,
+            "cmi.session_time": str(elapsed * 1000),
             "cmi.duration_time": str(cur_duration),
             "cmi.study_time": str(cur_duration),
         }
         try:
-            c_res = client.post(COMMIT_URL, data=payload, headers=ajax_headers, timeout=15)
-            job.log(f"[API] Commit ({elapsed}/{remaining_sec}s): HTTP {c_res.status_code}")
+            c_res = client.post(COMMIT_URL, data=payload, headers=popup_headers, timeout=15)
+            if c_res.status_code >= 400:
+                err_sn = re.sub(r"\s+", " ", (c_res.text or "")[:120])
+                job.log(
+                    f"[API] Commit ({elapsed}/{remaining_sec}s): HTTP {c_res.status_code} "
+                    f"(token={'ok' if access_token else 'rỗng'}, daily={'ok' if daily_seq else 'rỗng'}): {err_sn}"
+                )
+            else:
+                job.log(f"[API] Commit ({elapsed}/{remaining_sec}s): HTTP {c_res.status_code}")
         except Exception as exc:
             job.log(f"[API] Lỗi commit: {exc}")
 
@@ -540,11 +581,11 @@ def study_lesson_api(
             data={
                 "organizationSeq": org_seq,
                 "itemSeq": item_seq,
-                "courseId": course_active_seq,
-                "applyId": course_apply_seq,
+                "courseId": course_id_val,
+                "applyId": apply_id_val,
                 "accessToken": access_token,
             },
-            headers=ajax_headers,
+            headers=popup_headers,
             timeout=15,
         )
     except Exception:
@@ -641,7 +682,7 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                 target = todo[0]
                 attempts[target["id"]] = attempts.get(target["id"], 0) + 1
                 job.log(f"Đang học bài ID: {target['id']} (Thử {attempts[target['id']]}/{MAX_ATTEMPT})")
-                study_lesson_api(client, target["id"], c_seq, a_seq, job)
+                study_lesson_api(client, target["id"], c_seq, a_seq, job, lesson_rate=target.get("rate", -1))
                 if job.stop_event.wait(2):
                     break
 
