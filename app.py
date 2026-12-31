@@ -89,7 +89,11 @@ def check_or_bind_license(key: str, username: str = "", action: str = "check") -
             "key": target_key,
             "username": user_norm,
         }
-        with httpx.Client(follow_redirects=True, timeout=15) as client:
+        with httpx.Client(
+            follow_redirects=True,
+            timeout=15,
+            limits=httpx.Limits(max_keepalive_connections=0),
+        ) as client:
             resp = client.post(APPS_SCRIPT_URL, json=payload)
             resp.raise_for_status()
             data = resp.json()
@@ -661,7 +665,11 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         }
-        with httpx.Client(headers=headers, follow_redirects=True) as client:
+        with httpx.Client(
+            headers=headers,
+            follow_redirects=True,
+            limits=httpx.Limits(max_keepalive_connections=0),
+        ) as client:
             if not hive_login(client, username, password, job):
                 job.status = "error"
                 return
@@ -699,7 +707,13 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                 a_seq = params.get("courseActiveSeq", [""])[0]
                 course_name = _course_display_name(url, a_seq)
 
-                res = client.get(url, timeout=25)
+                try:
+                    res = client.get(url, timeout=25)
+                except httpx.HTTPError as exc:
+                    job.log(f"Lỗi mạng khi tải {course_name} ({exc}), thử lại sau 5s...")
+                    if job.stop_event.wait(5):
+                        break
+                    continue
                 lessons = parse_lessons_from_html(res.text)
                 if not lessons:
                     job.log(f"Không đọc được danh sách bài trong {course_name}, thử lại sau 5s...")
