@@ -276,6 +276,13 @@ def hive_login(client: httpx.Client, username: str, password: str, job: JobState
     return True
 
 
+def _course_display_name(url: str, a_seq: str = "") -> str:
+    for n, u in COURSES.items():
+        if u == url or (a_seq and f"courseActiveSeq={a_seq}" in u):
+            return n
+    return f"TOPIK ({a_seq})" if a_seq else "TOPIK"
+
+
 def _resolve_user_courses(client: httpx.Client, seq: List[str], job: JobState) -> List[str]:
     """Tự động lấy courseApplySeq / courseActiveSeq của chính tài khoản đang đăng nhập từ trang tổng quan HIVE."""
     try:
@@ -487,6 +494,8 @@ def study_lesson_api(
     start_ms = int(time.time() * 1000)
     course_id_val = _pick_param("courseId", course_active_seq)
     apply_id_val = _pick_param("applyId", course_apply_seq)
+    content_type_val = _pick_param("contentTypeCd", "CONTENTS_TYPE::OER")
+    completion_type_val = _pick_param("completionType", "COMPLETION_TYPE::PROGRESS")
     popup_headers = {
         "X-Requested-With": "XMLHttpRequest",
         "Referer": f"{BASE_URL}/learning/simple/popup.do",
@@ -499,10 +508,10 @@ def study_lesson_api(
             "courseId": course_id_val,
             "applyId": apply_id_val,
             "startTime": _pick_param("startTime", str(start_ms)),
-            "contentTypeCd": _pick_param("contentTypeCd", "CONTENTS_TYPE::OER"),
+            "contentTypeCd": content_type_val,
             "accessToken": _pick_param("accessToken", ""),
             "courseIdResume": _pick_param("courseIdResume", ""),
-            "completionType": _pick_param("completionType", "COMPLETION_TYPE::PROGRESS"),
+            "completionType": completion_type_val,
         },
         headers=popup_headers,
         timeout=20,
@@ -555,6 +564,8 @@ def study_lesson_api(
             "itemSeq": item_seq,
             "courseId": course_id_val,
             "applyId": apply_id_val,
+            "contentTypeCd": content_type_val,
+            "completionType": completion_type_val,
             "accessToken": access_token,
             "etc.daily_progress_seq": daily_seq,
             "cmi.progress_measure": progress,
@@ -565,10 +576,15 @@ def study_lesson_api(
         try:
             c_res = client.post(COMMIT_URL, data=payload, headers=popup_headers, timeout=15)
             if c_res.status_code >= 400:
-                err_sn = re.sub(r"\s+", " ", (c_res.text or "")[:120])
+                err_txt = BeautifulSoup(c_res.text or "", "html.parser").get_text(" ", strip=True)
+                err_txt = re.sub(r"\s+", " ", err_txt)[:160]
+                dbg_commit = ""
+                m_cd = re.search(r"commit\.do[\s\S]{0,260}", popup_html)
+                if m_cd:
+                    dbg_commit = " | JS: " + re.sub(r"\s+", " ", m_cd.group(0))
                 job.log(
                     f"[API] Commit ({elapsed}/{remaining_sec}s): HTTP {c_res.status_code} "
-                    f"(token={'ok' if access_token else 'rỗng'}, daily={'ok' if daily_seq else 'rỗng'}): {err_sn}"
+                    f"(token={'ok' if access_token else 'rỗng'}, daily={'ok' if daily_seq else 'rỗng'}): {err_txt}{dbg_commit}"
                 )
             else:
                 job.log(f"[API] Commit ({elapsed}/{remaining_sec}s): HTTP {c_res.status_code}")
@@ -639,7 +655,7 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                 params = parse_qs(urlsplit(url).query)
                 c_seq = params.get("courseApplySeq", [""])[0]
                 a_seq = params.get("courseActiveSeq", [""])[0]
-                course_name = next((n for n, u in COURSES.items() if u == url), f"TOPIK ({a_seq})")
+                course_name = _course_display_name(url, a_seq)
 
                 res = client.get(url, timeout=25)
                 lessons = parse_lessons_from_html(res.text)
@@ -666,7 +682,8 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                         course_pos += 1
                         attempts.clear()
                         idle_rounds = 0
-                        next_name = next((n for n, u in COURSES.items() if u == seq[course_pos]), "mục tiếp theo")
+                        next_a_seq = parse_qs(urlsplit(seq[course_pos]).query).get("courseActiveSeq", [""])[0]
+                        next_name = _course_display_name(seq[course_pos], next_a_seq)
                         job.log(f"[TOPIK] Chuyển sang {next_name}.")
                         continue
 
