@@ -563,7 +563,7 @@ def study_lesson_api(
         target_sec=target_sec,
     )
     rate_note = f" (đã có {lesson_rate}%)" if lesson_rate > 0 else ""
-    job.log(f"Đang học bài {org_seq} (item {item_seq}){rate_note}, cần thêm ~{max(1, remaining_sec // 60)} phút...")
+    job.log(f"Đang học bài {org_seq}{rate_note}...")
 
     # Lấy toàn bộ API.learningData.* từ popup_html (nếu có)
     learning_data: Dict[str, str] = {}
@@ -617,7 +617,6 @@ def study_lesson_api(
                     elapsed_sec=cur_sec,
                     target_sec=target_sec,
                 )
-                job.log(f"✔ Đã lưu tiến độ bài {org_seq}: {cur_sec // 60}/{target_sec // 60} phút ({pct}%)")
         except Exception as exc:
             job.log(f"[API] Lỗi commit: {exc}")
 
@@ -634,6 +633,8 @@ def study_lesson_api(
             headers=popup_headers,
             timeout=15,
         )
+        if not job.stop_event.is_set():
+            job.log(f"✔ Hoàn thành phiên học bài {org_seq}.")
     except Exception:
         pass
 
@@ -882,6 +883,27 @@ def api_start_job(body: StartJobRequest):
         daemon=True,
     ).start()
     return {"job_id": job_id, "status": job.status}
+
+
+@app.get("/api/jobs/active")
+def api_active_job(username: str = "", x_license_key: str = Header(default="")):
+    key_norm = x_license_key.strip().upper()
+    if not key_norm:
+        raise HTTPException(status_code=403, detail="Thiếu Key")
+    user_norm = username.strip().upper()
+    with JOBS_LOCK:
+        matches = [
+            j for j in JOBS.values()
+            if j.status == "running" and hmac.compare_digest(j.key_norm, key_norm)
+        ]
+    if user_norm:
+        exact = next((j for j in matches if j.username_norm == user_norm), None)
+        if exact:
+            return {"active": True, "job_id": exact.job_id, "username": exact.username}
+    if matches:
+        j = matches[0]
+        return {"active": True, "job_id": j.job_id, "username": j.username}
+    return {"active": False, "job_id": "", "username": ""}
 
 
 @app.get("/api/jobs/{job_id}")

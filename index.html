@@ -227,7 +227,7 @@
         <div id="lesson-prog-wrap" class="prog-item" style="display:none;">
           <div class="prog-head">
             <span id="lesson-prog-label">Bài đang học</span>
-            <span id="lesson-prog-meta" class="prog-meta">0% (00:00 / 50:00)</span>
+            <span id="lesson-prog-meta" class="prog-meta">0%</span>
           </div>
           <div class="prog-track">
             <div id="lesson-prog-fill" class="prog-fill lesson"></div>
@@ -341,6 +341,7 @@
         const data = await res.json();
         if (res.ok && data.valid) {
           setKeyState(true, "Key hợp lệ" + formatKeyInfo(data));
+          attachActiveJob();
         } else {
           setKeyState(false, data.detail || (data.status === "blocked" ? "Key đã bị thu hồi" : "Key không hợp lệ"));
         }
@@ -382,7 +383,7 @@
         const lPct = Math.min(100, Math.round((curSec / p.target_sec) * 100));
         lessonProgWrap.style.display = "block";
         lessonProgLabel.textContent = `Đang học bài ${p.lesson_id}`;
-        lessonProgMeta.textContent = `${lPct}% (${formatMMSS(curSec)} / ${formatMMSS(p.target_sec)})`;
+        lessonProgMeta.textContent = `${lPct}%`;
         lessonProgFill.style.width = `${lPct}%`;
       } else {
         lessonProgWrap.style.display = "none";
@@ -419,6 +420,31 @@
         logBox.textContent = logs.join("\n") || "Chưa có log...";
         logBox.scrollTop = logBox.scrollHeight;
       }
+    }
+
+    async function attachActiveJob() {
+      const k = keyInput.value.trim() || localStorage.getItem("cju_web_key") || "";
+      if (!k) return false;
+      try {
+        const u = encodeURIComponent(userInput.value.trim());
+        const res = await fetch(`/api/jobs/active?username=${u}`, {
+          headers: { "X-License-Key": k }
+        });
+        if (!res.ok) return false;
+        const data = await res.json();
+        if (data.active && data.job_id) {
+          if (data.username && !userInput.value.trim()) {
+            userInput.value = data.username;
+          }
+          if (currentJobId !== data.job_id || !pollTimer) {
+            currentJobId = data.job_id;
+            localStorage.setItem("cju_web_job_id", currentJobId);
+            startPolling(currentJobId);
+          }
+          return true;
+        }
+      } catch (e) {}
+      return false;
     }
 
     function startPolling(jobId) {
@@ -527,6 +553,9 @@
         });
         const data = await res.json();
         if (!res.ok) {
+          if (res.status === 409 && await attachActiveJob()) {
+            return;
+          }
           alert(data.detail || "Không thể khởi động");
           return;
         }
