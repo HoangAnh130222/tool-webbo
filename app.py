@@ -249,11 +249,100 @@ def hive_login(client: httpx.Client, username: str, password: str, job: JobState
         follow_redirects=True,
         timeout=25,
     )
-    if "param=failure" in str(resp.url) or "/common/login/loginpage.do" in str(resp.url):
+    resp_url = str(resp.url)
+    if "param=failure" in resp_url or "/common/login/loginpage.do" in resp_url:
         job.log("Đăng nhập thất bại: Sai tài khoản hoặc mật khẩu HIVE.")
         return False
+
+    # HIVE trả về /common/security.jsp (redirect bằng JS), nên cần kiểm tra biến param
+    # và truy cập thử trang cần đăng nhập để xác thực phiên thực sự.
+    param_match = re.search(r'var\s+param\s*=\s*"([^"]*)"', resp.text)
+    param_val = param_match.group(1) if param_match else ""
+    if param_val in ("failure", "accessRole", "previous", "logout"):
+        job.log("Đăng nhập thất bại: Sai tài khoản hoặc mật khẩu HIVE.")
+        return False
+
+    verify_resp = client.get(CLASSROOM_URL, follow_redirects=True, timeout=20)
+    verify_url = str(verify_resp.url)
+    if "/common/login/loginpage.do" in verify_url or "j_username" in verify_resp.text:
+        if param_val == "concurrent":
+            job.log("Đăng nhập thất bại: Tài khoản HIVE đang đăng nhập ở nơi khác.")
+        else:
+            job.log("Đăng nhập thất bại: Sai tài khoản hoặc mật khẩu HIVE.")
+        return False
+
     job.log("Đăng nhập thành công!")
     return True
+
+
+def _resolve_user_courses(client: httpx.Client, seq: List[str], job: JobState) -> List[str]:
+    """Tự động lấy courseApplySeq / courseActiveSeq của chính tài khoản đang đăng nhập từ trang tổng quan HIVE."""
+    try:
+        dash_resp = client.get(f"{BASE_URL}/usr/member/stu/dash/detail.do", follow_redirects=True, timeout=20)
+        html = dash_resp.text or ""
+    except Exception:
+        return seq
+
+    found_by_active: Dict[str, str] = {}
+    found_pairs: List[tuple[str, str, str]] = []
+
+    # Pattern 1: doClassroom({ courseApplySeq: '...', courseActiveSeq: '...' })
+    for m in re.finditer(r"doClassroom\s*\(\s*\{([^}]+)\}", html):
+        block = m.group(1)
+        m_apply = re.search(r"courseApplySeq\s*:\s*['\"]?(\d+)", block)
+        m_active = re.search(r"courseActiveSeq\s*:\s*['\"]?(\d+)", block)
+        if m_apply and m_active:
+            apply_id, active_id = m_apply.group(1), m_active.group(1)
+            found_by_active[active_id] = apply_id
+            ctx = html[max(0, m.start() - 400):min(len(html), m.end() + 400)]
+            found_pairs.append((apply_id, active_id, ctx))
+
+    # Pattern 2: URL query params courseApplySeq=...&courseActiveSeq=...
+    for m in re.finditer(
+        r"(?:courseApplySeq=(\d+)[^\"'\s>]{0,80}courseActiveSeq=(\d+)|courseActiveSeq=(\d+)[^\"'\s>]{0,80}courseApplySeq=(\d+))",
+        html,
+    ):
+        apply_id = m.group(1) or m.group(4)
+        active_id = m.group(2) or m.group(3)
+        if apply_id and active_id and active_id not in found_by_active:
+            found_by_active[active_id] = apply_id
+            ctx = html[max(0, m.start() - 400):min(len(html), m.end() + 400)]
+            found_pairs.append((apply_id, active_id, ctx))
+
+    if not found_pairs:
+        return seq
+
+    resolved: List[str] = []
+    updated_count = 0
+    for url in seq:
+        params = parse_qs(urlsplit(url).query)
+        orig_apply = params.get("courseApplySeq", [""])[0]
+        orig_active = params.get("courseActiveSeq", [""])[0]
+
+        new_apply = found_by_active.get(orig_active, "")
+        new_active = orig_active
+
+        # Nếu khác courseActiveSeq (khóa/kỳ khác), thử khớp theo tên TOPIK 1급 / 2급 / 3급
+        if not new_apply:
+            course_name = next((n for n, u in COURSES.items() if u == url), "")
+            level_m = re.search(r"TOPIK\s*(\d)\s*급", course_name, re.IGNORECASE)
+            if level_m:
+                lvl = level_m.group(1)
+                for apply_id, active_id, ctx in found_pairs:
+                    if re.search(rf"TOPIK\s*{lvl}\s*급", ctx, re.IGNORECASE):
+                        new_apply, new_active = apply_id, active_id
+                        break
+
+        if new_apply and (new_apply != orig_apply or new_active != orig_active):
+            new_url = f"{BASE_URL}/usr/classroom/main.do?currentMenuId=&courseApplySeq={new_apply}&courseActiveSeq={new_active}"
+            resolved.append(new_url)
+            updated_count += 1
+        else:
+            resolved.append(url)
+
+    if updated_count:
+        job.log(f"Đã tự động nhận diện mã môn học riêng của tài khoản ({updated_count} mục TOPIK).")
+    return resolved
 
 
 def study_lesson_api(
@@ -381,6 +470,8 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                 job.status = "error"
                 return
 
+            seq = _resolve_user_courses(client, seq, job)
+
             if APPS_SCRIPT_URL:
                 try:
                     bind_res = check_or_bind_license(job.key, username, action="bind")
@@ -410,7 +501,7 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                 params = parse_qs(urlsplit(url).query)
                 c_seq = params.get("courseApplySeq", [""])[0]
                 a_seq = params.get("courseActiveSeq", [""])[0]
-                course_name = next(n for n, u in COURSES.items() if u == url)
+                course_name = next((n for n, u in COURSES.items() if u == url), f"TOPIK ({a_seq})")
 
                 res = client.get(url, timeout=25)
                 lessons = parse_lessons_from_html(res.text)
@@ -437,7 +528,7 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                         course_pos += 1
                         attempts.clear()
                         idle_rounds = 0
-                        next_name = next(n for n, u in COURSES.items() if u == seq[course_pos])
+                        next_name = next((n for n, u in COURSES.items() if u == seq[course_pos]), "mục tiếp theo")
                         job.log(f"[TOPIK] Chuyển sang {next_name}.")
                         continue
 

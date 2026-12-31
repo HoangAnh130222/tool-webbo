@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+ <!DOCTYPE html>
 <html lang="vi">
 <head>
   <meta charset="UTF-8" />
@@ -112,6 +112,28 @@
       border: none;
     }
     .support-btn:hover { background: #028f42; }
+    .password-wrap {
+      position: relative;
+      margin-bottom: 10px;
+    }
+    .password-wrap input {
+      margin-bottom: 0;
+      padding-right: 42px;
+    }
+    .toggle-pass-btn {
+      position: absolute;
+      right: 6px;
+      top: 50%;
+      transform: translateY(-50%);
+      background: transparent;
+      border: none;
+      padding: 4px 6px;
+      font-size: 16px;
+      line-height: 1;
+      color: #57606a;
+      cursor: pointer;
+    }
+    .toggle-pass-btn:hover { color: #1f2328; }
   </style>
 </head>
 <body>
@@ -132,7 +154,10 @@
       <input id="user-input" type="text" placeholder="Mã sinh viên / tài khoản" />
 
       <label for="pass-input">Mật khẩu HIVE</label>
-      <input id="pass-input" type="password" placeholder="Mật khẩu" />
+      <div class="password-wrap">
+        <input id="pass-input" type="password" placeholder="Mật khẩu" />
+        <button id="toggle-pass-btn" class="toggle-pass-btn" type="button" aria-label="Hiện mật khẩu" title="Hiện/ẩn mật khẩu">👁</button>
+      </div>
 
       <label class="check-row">
         <input id="remember-check" type="checkbox" />
@@ -160,6 +185,7 @@
     const controls = document.getElementById("controls");
     const userInput = document.getElementById("user-input");
     const passInput = document.getElementById("pass-input");
+    const togglePassBtn = document.getElementById("toggle-pass-btn");
     const rememberCheck = document.getElementById("remember-check");
     const courseSelect = document.getElementById("course-select");
     const startBtn = document.getElementById("start-btn");
@@ -309,6 +335,13 @@
     });
 
     document.getElementById("check-key-btn").addEventListener("click", verifyKey);
+
+    togglePassBtn.addEventListener("click", () => {
+      const isHidden = passInput.type === "password";
+      passInput.type = isHidden ? "text" : "password";
+      togglePassBtn.textContent = isHidden ? "🙈" : "👁";
+      togglePassBtn.setAttribute("aria-label", isHidden ? "Ẩn mật khẩu" : "Hiện mật khẩu");
+    });
 
     document.getElementById("support-chat-btn").addEventListener("click", () => {
       if (window.Tawk_API && typeof window.Tawk_API.maximize === "function") {
