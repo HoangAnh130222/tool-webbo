@@ -343,16 +343,41 @@
       togglePassBtn.setAttribute("aria-label", isHidden ? "Ẩn mật khẩu" : "Hiện mật khẩu");
     });
 
-    document.getElementById("support-chat-btn").addEventListener("click", () => {
+    let tawkLoaded = false;
+    function loadAndOpenTawk() {
       if (window.Tawk_API && typeof window.Tawk_API.maximize === "function") {
         if (typeof window.Tawk_API.showWidget === "function") {
           window.Tawk_API.showWidget();
         }
         window.Tawk_API.maximize();
-      } else {
-        alert("Khung chat đang tải, vui lòng thử lại sau vài giây.");
+        return;
       }
-    });
+      if (tawkLoaded) return;
+      tawkLoaded = true;
+      window.Tawk_API = window.Tawk_API || {};
+      window.Tawk_LoadStart = new Date();
+      window.Tawk_API.onLoad = function() {
+        if (typeof window.Tawk_API.showWidget === "function") {
+          window.Tawk_API.showWidget();
+        }
+        if (typeof window.Tawk_API.maximize === "function") {
+          window.Tawk_API.maximize();
+        }
+      };
+      window.Tawk_API.onChatMinimized = function() {
+        if (typeof window.Tawk_API.hideWidget === "function") {
+          window.Tawk_API.hideWidget();
+        }
+      };
+      const s1 = document.createElement("script");
+      s1.async = true;
+      s1.src = "https://embed.tawk.to/6b33aea5be26fb43ca1ab70b/default";
+      s1.charset = "UTF-8";
+      s1.setAttribute("crossorigin", "*");
+      document.body.appendChild(s1);
+    }
+
+    document.getElementById("support-chat-btn").addEventListener("click", loadAndOpenTawk);
 
     startBtn.addEventListener("click", async () => {
       const k = keyInput.value.trim();
@@ -432,28 +457,5 @@
       if (currentJobId) startPolling(currentJobId);
     })();
   </script>
-  <!--Start of Tawk.to Script-->
-  <script type="text/javascript">
-  var Tawk_API=Tawk_API||{}, Tawk_LoadStart=new Date();
-  Tawk_API.onLoad = function(){
-    if (typeof Tawk_API.hideWidget === "function") {
-      Tawk_API.hideWidget();
-    }
-  };
-  Tawk_API.onChatMinimized = function(){
-    if (typeof Tawk_API.hideWidget === "function") {
-      Tawk_API.hideWidget();
-    }
-  };
-  (function(){
-  var s1=document.createElement("script"),s0=document.getElementsByTagName("script")[0];
-  s1.async=true;
-  s1.src='https://embed.tawk.to/6b33aea5be26fb43ca1ab70b/default';
-  s1.charset='UTF-8';
-  s1.setAttribute('crossorigin','*');
-  s0.parentNode.insertBefore(s1,s0);
-  })();
-  </script>
-  <!--End of Tawk.to Script-->
 </body>
 </html>

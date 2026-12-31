@@ -550,6 +550,11 @@ def study_lesson_api(
     rate_note = f" (đã có {lesson_rate}%)" if lesson_rate > 0 else ""
     job.log(f"Đang học bài {org_seq} (item {item_seq}){rate_note}, cần thêm ~{max(1, remaining_sec // 60)} phút...")
 
+    # Lấy toàn bộ API.learningData.* từ popup_html (nếu có)
+    learning_data: Dict[str, str] = {}
+    for m_ld in re.finditer(r"API\.learningData\.([A-Za-z0-9_]+)\s*=\s*['\"]([^'\"]*)['\"]", popup_html):
+        learning_data[m_ld.group(1)] = m_ld.group(2)
+
     elapsed = 0
     while elapsed < remaining_sec and not job.stop_event.is_set():
         step = min(60, remaining_sec - elapsed)
@@ -559,7 +564,11 @@ def study_lesson_api(
         cur_duration = prev_session_ms + elapsed * 1000
         progress = "1" if cur_duration >= target_total_ms else ("0.5" if cur_duration >= 25 * 60 * 1000 else "0")
 
-        payload = {
+        payload: Dict[str, str] = {}
+        for k_dm, v_dm in dm.items():
+            payload[str(k_dm)] = "" if v_dm is None else str(v_dm)
+        payload.update(learning_data)
+        payload.update({
             "organizationSeq": org_seq,
             "itemSeq": item_seq,
             "courseId": course_id_val,
@@ -572,19 +581,17 @@ def study_lesson_api(
             "cmi.session_time": str(elapsed * 1000),
             "cmi.duration_time": str(cur_duration),
             "cmi.study_time": str(cur_duration),
-        }
+        })
         try:
             c_res = client.post(COMMIT_URL, data=payload, headers=popup_headers, timeout=15)
             if c_res.status_code >= 400:
-                err_txt = BeautifulSoup(c_res.text or "", "html.parser").get_text(" ", strip=True)
-                err_txt = re.sub(r"\s+", " ", err_txt)[:160]
-                dbg_commit = ""
-                m_cd = re.search(r"commit\.do[\s\S]{0,260}", popup_html)
-                if m_cd:
-                    dbg_commit = " | JS: " + re.sub(r"\s+", " ", m_cd.group(0))
+                ld_keys = ",".join(f"{k}={v}" for k, v in list(learning_data.items())[:12])
+                dm_keys = ",".join(list(dm.keys())[:15])
+                m_ex = re.search(r"(?:Exception|Error|오류|실패)[^\n<]{0,120}", c_res.text or "", re.IGNORECASE)
+                ex_str = m_ex.group(0).strip() if m_ex else ""
                 job.log(
-                    f"[API] Commit ({elapsed}/{remaining_sec}s): HTTP {c_res.status_code} "
-                    f"(token={'ok' if access_token else 'rỗng'}, daily={'ok' if daily_seq else 'rỗng'}): {err_txt}{dbg_commit}"
+                    f"[API] Commit ({elapsed}/{remaining_sec}s): HTTP {c_res.status_code} | "
+                    f"ld=[{ld_keys}] | dm=[{dm_keys}] | ex={ex_str}"
                 )
             else:
                 job.log(f"[API] Commit ({elapsed}/{remaining_sec}s): HTTP {c_res.status_code}")
