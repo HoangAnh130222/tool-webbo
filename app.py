@@ -163,7 +163,13 @@ class JobState:
         self.status = "running"
         self.stop_event = threading.Event()
         self.logs: List[str] = []
+        self.progress: Dict[str, Any] = {}
         self._lock = threading.Lock()
+
+    def set_progress(self, **kwargs: Any) -> None:
+        with self._lock:
+            self.progress.update(kwargs)
+            self.progress["updated_at"] = time.time()
 
     def set_license_info(self, res: Dict[str, Any]) -> None:
         with self._lock:
@@ -547,6 +553,15 @@ def study_lesson_api(
     prev_session_ms = min(target_total_ms, max(dm_time_ms, pm_ms, rate_ms))
 
     remaining_sec = max(10, int((target_total_ms - prev_session_ms) / 1000) + 5)
+    target_sec = int(target_total_ms // 1000)
+    init_elapsed_sec = min(target_sec, int(prev_session_ms // 1000))
+    init_pct = min(100, int(round((init_elapsed_sec / target_sec) * 100))) if target_sec > 0 else 0
+    job.set_progress(
+        lesson_id=org_seq,
+        lesson_pct=init_pct,
+        elapsed_sec=init_elapsed_sec,
+        target_sec=target_sec,
+    )
     rate_note = f" (đã có {lesson_rate}%)" if lesson_rate > 0 else ""
     job.log(f"Đang học bài {org_seq} (item {item_seq}){rate_note}, cần thêm ~{max(1, remaining_sec // 60)} phút...")
 
@@ -594,7 +609,15 @@ def study_lesson_api(
                     f"ld=[{ld_keys}] | dm=[{dm_keys}] | ex={ex_str}"
                 )
             else:
-                job.log(f"[API] Commit ({elapsed}/{remaining_sec}s): HTTP {c_res.status_code}")
+                cur_sec = min(target_sec, int(cur_duration // 1000))
+                pct = min(100, int(round((cur_sec / target_sec) * 100))) if target_sec > 0 else 0
+                job.set_progress(
+                    lesson_id=org_seq,
+                    lesson_pct=pct,
+                    elapsed_sec=cur_sec,
+                    target_sec=target_sec,
+                )
+                job.log(f"✔ Đã lưu tiến độ bài {org_seq}: {cur_sec // 60}/{target_sec // 60} phút ({pct}%)")
         except Exception as exc:
             job.log(f"[API] Lỗi commit: {exc}")
 
@@ -677,6 +700,11 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                     if l["rate"] < DONE_RATE and attempts.get(l["id"], 0) < MAX_ATTEMPT
                 ]
                 done_count = sum(1 for l in lessons if l["rate"] >= DONE_RATE)
+                job.set_progress(
+                    course_name=course_name,
+                    course_done=done_count,
+                    course_total=len(lessons),
+                )
                 job.log(f"Tiến độ {course_name}: Tổng {len(lessons)} | Xong {done_count} | Còn {len(todo)}")
 
                 if not todo:
@@ -865,7 +893,8 @@ def api_job_status(job_id: str, x_license_key: str = Header(default="")):
     with job._lock:
         logs = list(job.logs)
         license_info = dict(job.license_info)
-    return {"job_id": job.job_id, "status": job.status, "logs": logs, "license": license_info}
+        progress = dict(job.progress)
+    return {"job_id": job.job_id, "status": job.status, "logs": logs, "license": license_info, "progress": progress}
 
 
 @app.post("/api/jobs/{job_id}/stop")

@@ -94,11 +94,52 @@
       font-size: 12px;
       padding: 10px;
       border-radius: 8px;
-      height: 220px;
+      height: 175px;
       overflow-y: auto;
       white-space: pre-wrap;
       word-break: break-word;
     }
+    .progress-panel {
+      display: none;
+      background: #f6f8fa;
+      border: 1px solid #d0d7de;
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    .prog-item + .prog-item {
+      margin-top: 10px;
+    }
+    .prog-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      color: #1f2328;
+      margin-bottom: 5px;
+    }
+    .prog-meta {
+      color: #0969da;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .prog-track {
+      width: 100%;
+      height: 10px;
+      background: #e2e8f0;
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .prog-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      transition: width 0.4s ease;
+    }
+    .prog-fill.course { background: #1a7f37; }
+    .prog-fill.lesson { background: #0969da; }
     .support-btn {
       width: 100%;
       margin-top: 14px;
@@ -173,6 +214,26 @@
       </div>
 
       <span id="job-badge" class="badge" style="display:none;"></span>
+      <div id="progress-panel" class="progress-panel">
+        <div id="course-prog-wrap" class="prog-item" style="display:none;">
+          <div class="prog-head">
+            <span id="course-prog-label">Khóa học</span>
+            <span id="course-prog-meta" class="prog-meta">0/0 (0%)</span>
+          </div>
+          <div class="prog-track">
+            <div id="course-prog-fill" class="prog-fill course"></div>
+          </div>
+        </div>
+        <div id="lesson-prog-wrap" class="prog-item" style="display:none;">
+          <div class="prog-head">
+            <span id="lesson-prog-label">Bài đang học</span>
+            <span id="lesson-prog-meta" class="prog-meta">0% (00:00 / 50:00)</span>
+          </div>
+          <div class="prog-track">
+            <div id="lesson-prog-fill" class="prog-fill lesson"></div>
+          </div>
+        </div>
+      </div>
       <div id="log-box">Sẵn sàng.</div>
     </div>
 
@@ -191,9 +252,21 @@
     const startBtn = document.getElementById("start-btn");
     const stopBtn = document.getElementById("stop-btn");
     const jobBadge = document.getElementById("job-badge");
+    const progressPanel = document.getElementById("progress-panel");
+    const courseProgWrap = document.getElementById("course-prog-wrap");
+    const courseProgLabel = document.getElementById("course-prog-label");
+    const courseProgMeta = document.getElementById("course-prog-meta");
+    const courseProgFill = document.getElementById("course-prog-fill");
+    const lessonProgWrap = document.getElementById("lesson-prog-wrap");
+    const lessonProgLabel = document.getElementById("lesson-prog-label");
+    const lessonProgMeta = document.getElementById("lesson-prog-meta");
+    const lessonProgFill = document.getElementById("lesson-prog-fill");
     const logBox = document.getElementById("log-box");
 
     let pollTimer = null;
+    let tickTimer = null;
+    let latestProgress = null;
+    let latestStatus = "";
     let currentJobId = localStorage.getItem("cju_web_job_id") || "";
     let lastKeyRefresh = 0;
 
@@ -276,7 +349,52 @@
       }
     }
 
-    function updateJobUI(status, logs, license) {
+    function formatMMSS(sec) {
+      const s = Math.max(0, Math.floor(sec || 0));
+      const m = String(Math.floor(s / 60)).padStart(2, "0");
+      const r = String(s % 60).padStart(2, "0");
+      return `${m}:${r}`;
+    }
+
+    function renderProgressPanel() {
+      const p = latestProgress;
+      if (!p || (!p.course_total && !p.lesson_id)) {
+        progressPanel.style.display = "none";
+        return;
+      }
+      progressPanel.style.display = "block";
+      if (p.course_total > 0) {
+        const cPct = Math.min(100, Math.round(((p.course_done || 0) / p.course_total) * 100));
+        courseProgWrap.style.display = "block";
+        courseProgLabel.textContent = p.course_name || "Khóa học";
+        courseProgMeta.textContent = `${p.course_done || 0}/${p.course_total} bài (${cPct}%)`;
+        courseProgFill.style.width = `${cPct}%`;
+      } else {
+        courseProgWrap.style.display = "none";
+      }
+
+      if (p.lesson_id && p.target_sec > 0) {
+        let curSec = p.elapsed_sec || 0;
+        if (latestStatus === "running" && p.updated_at) {
+          const delta = Math.max(0, Date.now() / 1000 - p.updated_at);
+          curSec = Math.min(p.target_sec, Math.floor(curSec + delta));
+        }
+        const lPct = Math.min(100, Math.round((curSec / p.target_sec) * 100));
+        lessonProgWrap.style.display = "block";
+        lessonProgLabel.textContent = `Đang học bài ${p.lesson_id}`;
+        lessonProgMeta.textContent = `${lPct}% (${formatMMSS(curSec)} / ${formatMMSS(p.target_sec)})`;
+        lessonProgFill.style.width = `${lPct}%`;
+      } else {
+        lessonProgWrap.style.display = "none";
+      }
+    }
+
+    function updateJobUI(status, logs, license, progress) {
+      latestStatus = status;
+      if (progress && typeof progress === "object") {
+        latestProgress = progress;
+      }
+      renderProgressPanel();
       jobBadge.style.display = "inline-block";
       if (license && license.max && keyBadge.classList.contains("ok")) {
         keyBadge.textContent = "✅ Key hợp lệ" + formatKeyInfo(license);
@@ -286,12 +404,16 @@
         jobBadge.textContent = "● Đang chạy trên server";
         startBtn.style.display = "none";
         stopBtn.style.display = "block";
+        if (!tickTimer) {
+          tickTimer = setInterval(renderProgressPanel, 1000);
+        }
       } else {
         jobBadge.className = "badge " + (status === "completed" ? "ok" : "err");
         jobBadge.textContent = status === "completed" ? "✔ Đã hoàn thành" : (status === "stopped" ? "■ Đã dừng" : "✖ Lỗi");
         startBtn.style.display = "block";
         stopBtn.style.display = "none";
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
       }
       if (Array.isArray(logs)) {
         logBox.textContent = logs.join("\n") || "Chưa có log...";
@@ -310,6 +432,7 @@
           if (!res.ok) {
             clearInterval(pollTimer);
             pollTimer = null;
+            if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
             if (res.status === 404 || res.status === 403) {
               localStorage.removeItem("cju_web_job_id");
             }
@@ -318,7 +441,7 @@
           const data = await res.json();
           const prevRunning = wasRunning;
           wasRunning = data.status === "running";
-          updateJobUI(data.status, data.logs, data.license);
+          updateJobUI(data.status, data.logs, data.license, data.progress);
           if (prevRunning && !wasRunning) {
             refreshKeyInfo();
           }
