@@ -310,6 +310,7 @@ def _resolve_user_courses(client: httpx.Client, seq: List[str], job: JobState) -
             found_pairs.append((apply_id, active_id, ctx))
 
     if not found_pairs:
+        job.log(f"[MÔN HỌC] Không tự đọc được courseApplySeq trên trang tổng quan (HTML {len(html)} ký tự), dùng mặc định.")
         return seq
 
     resolved: List[str] = []
