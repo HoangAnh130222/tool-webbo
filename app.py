@@ -422,9 +422,53 @@ def study_lesson_api(
 
     item = items[0].get("item", {})
     item_seq = str(item.get("itemSeq", ""))
+    item_identifier = str(item.get("identifier", ""))
     if not item_seq:
         job.log(f"Thiếu itemSeq trong bài {org_seq}.")
         return
+
+    # Mở popup.do trước giống trình duyệt để HIVE khởi tạo phiên học & lấy tham số thật
+    popup_html = ""
+    try:
+        popup_res = client.post(
+            f"{BASE_URL}/learning/simple/popup.do",
+            data={
+                "organizationSeq": org_seq,
+                "itemSeq": item_seq,
+                "itemIdentifier": item_identifier,
+                "courseId": course_active_seq,
+                "applyId": course_apply_seq,
+                "completionStatus": "",
+                "callback": "doStudyReplace",
+                "courseApplySeq": course_apply_seq,
+                "courseActiveSeq": course_active_seq,
+            },
+            headers={"Referer": ajax_headers["Referer"]},
+            follow_redirects=True,
+            timeout=20,
+        )
+        popup_html = popup_res.text or ""
+        # Nếu popup.do chứa iframe/frame view.do thì tải luôn để lấy đầy đủ biến JS
+        m_frame = re.search(r'<i?frame[^>]+src=["\']([^"\']*(?:view\.do|learning)[^"\']*)["\']', popup_html, re.IGNORECASE)
+        if m_frame:
+            frame_url = m_frame.group(1)
+            if frame_url.startswith("/"):
+                frame_url = BASE_URL + frame_url
+            frame_res = client.get(frame_url, headers={"Referer": str(popup_res.url)}, follow_redirects=True, timeout=20)
+            popup_html += "\n" + (frame_res.text or "")
+    except Exception as exc:
+        job.log(f"[API] Cảnh báo khi mở popup.do: {exc}")
+
+    def _pick_param(name: str, default: str = "") -> str:
+        m = re.search(
+            rf"""(?:name=["']{re.escape(name)}["'][^>]*value=["']([^"']*)["']|['"]?{re.escape(name)}['"]?\s*[:=]\s*['"]([^'"]*)['"])""",
+            popup_html,
+        )
+        if m:
+            val = m.group(1) if m.group(1) is not None else m.group(2)
+            if val:
+                return val
+        return default
 
     start_ms = int(time.time() * 1000)
     init_res = client.post(
@@ -432,15 +476,18 @@ def study_lesson_api(
         data={
             "organizationSeq": org_seq,
             "itemSeq": item_seq,
-            "courseId": course_active_seq,
-            "applyId": course_apply_seq,
-            "startTime": str(start_ms),
-            "contentTypeCd": "CONTENTS_TYPE::OER",
-            "accessToken": "",
-            "courseIdResume": "",
-            "completionType": "COMPLETION_TYPE::PROGRESS",
+            "courseId": _pick_param("courseId", course_active_seq),
+            "applyId": _pick_param("applyId", course_apply_seq),
+            "startTime": _pick_param("startTime", str(start_ms)),
+            "contentTypeCd": _pick_param("contentTypeCd", "CONTENTS_TYPE::OER"),
+            "accessToken": _pick_param("accessToken", ""),
+            "courseIdResume": _pick_param("courseIdResume", ""),
+            "completionType": _pick_param("completionType", "COMPLETION_TYPE::PROGRESS"),
         },
-        headers=ajax_headers,
+        headers={
+            "X-Requested-With": "XMLHttpRequest",
+            "Referer": f"{BASE_URL}/learning/simple/popup.do",
+        },
         timeout=20,
     )
     init_json = _safe_json(init_res, "initialize.do", job)
