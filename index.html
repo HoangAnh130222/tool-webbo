@@ -13,64 +13,147 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      padding: 16px;
+      padding: 18px 14px 28px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #f3f5f8;
-      color: #1f2328;
+      background: linear-gradient(180deg, #eef3fb 0%, #f8fafc 100%);
+      color: #1e293b;
+      min-height: 100vh;
     }
     .card {
       max-width: 520px;
       margin: 0 auto;
-      background: #fff;
-      border-radius: 14px;
-      box-shadow: 0 6px 24px rgba(0,0,0,0.08);
-      padding: 18px;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 18px;
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+      overflow: hidden;
+    }
+    .hero {
+      background: linear-gradient(135deg, #1e40af 0%, #4f46e5 100%);
+      color: #ffffff;
+      padding: 20px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .hero-icon {
+      width: 46px;
+      height: 46px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.16);
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 22px;
+      flex-shrink: 0;
+    }
+    .card-body {
+      padding: 18px 20px 20px;
     }
     h1 {
       margin: 0 0 4px;
       font-size: 19px;
-      color: #0969da;
+      color: #ffffff;
+      letter-spacing: -0.01em;
     }
     .sub {
-      margin: 0 0 16px;
+      margin: 0;
       font-size: 13px;
-      color: #57606a;
+      color: rgba(255, 255, 255, 0.86);
+    }
+    .features {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .feat-chip {
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 8px 6px;
+      text-align: center;
+      font-size: 11px;
+      font-weight: 600;
+      color: #334155;
+      line-height: 1.35;
+    }
+    .feat-chip span {
+      display: block;
+      font-size: 16px;
+      margin-bottom: 2px;
     }
     .section {
       margin-bottom: 14px;
-      padding-top: 12px;
-      border-top: 1px solid #eaeef2;
+      padding-top: 14px;
+      border-top: 1px solid #eef2f7;
     }
     label {
       display: block;
       font-size: 13px;
       font-weight: 600;
+      color: #334155;
       margin-bottom: 6px;
     }
     input, select {
       width: 100%;
-      padding: 10px 12px;
-      border: 1px solid #d0d7de;
-      border-radius: 8px;
-      font-size: 14px;
-      margin-bottom: 10px;
+      padding: 11px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 10px;
+      font-size: 16px;
+      margin-bottom: 12px;
       background: #fff;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    input:focus, select:focus {
+      outline: none;
+      border-color: #2563eb;
+      box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
     }
     .row {
       display: flex;
       gap: 8px;
+      align-items: center;
     }
     button {
-      padding: 10px 14px;
+      padding: 11px 14px;
       border: none;
-      border-radius: 8px;
+      border-radius: 10px;
       font-size: 14px;
       font-weight: 600;
       cursor: pointer;
+      transition: opacity 0.15s ease, background 0.15s ease;
     }
-    .btn-primary { background: #0969da; color: #fff; flex: 1; }
-    .btn-danger { background: #cf222e; color: #fff; flex: 1; }
-    .btn-outline { background: #dbeafe; color: #0969da; white-space: nowrap; }
+    button:active { opacity: 0.88; }
+    .btn-primary {
+      background: linear-gradient(135deg, #2563eb 0%, #4f46e5 100%);
+      color: #fff;
+      flex: 1;
+      box-shadow: 0 4px 12px rgba(37, 99, 235, 0.24);
+    }
+    .btn-primary:hover { filter: brightness(1.05); }
+    .btn-danger { background: #dc2626; color: #fff; flex: 1; }
+    .btn-danger:hover { background: #b91c1c; }
+    .btn-outline { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; white-space: nowrap; }
+    .btn-link {
+      background: transparent;
+      color: #2563eb;
+      padding: 4px 8px;
+      font-size: 12px;
+      font-weight: 600;
+      border-radius: 6px;
+    }
+    .btn-link:hover { background: #eff6ff; }
+    .key-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .key-bar .badge { margin-bottom: 0; }
     .badge {
       display: inline-block;
       padding: 4px 10px;
@@ -139,8 +222,60 @@
       border-radius: 999px;
       transition: width 0.4s ease;
     }
-    .prog-fill.course { background: #1a7f37; }
-    .prog-fill.lesson { background: #0969da; }
+    .prog-fill.course { background: linear-gradient(90deg, #16a34a, #22c55e); }
+    .prog-fill.lesson {
+      background: linear-gradient(90deg, #2563eb, #6366f1, #2563eb);
+      background-size: 200% 100%;
+      animation: shimmer 2.2s linear infinite;
+    }
+    @keyframes shimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+    .roadmap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .roadmap-pill {
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      color: #475569;
+    }
+    .roadmap-pill.active {
+      background: #dbeafe;
+      color: #1d4ed8;
+    }
+    .roadmap-pill.done {
+      background: #dcfce7;
+      color: #15803d;
+    }
+    .faq-box {
+      margin-top: 14px;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      background: #f8fafc;
+      padding: 10px 12px;
+    }
+    .faq-box summary {
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+      color: #334155;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .faq-box summary::-webkit-details-marker { display: none; }
+    .faq-box[open] summary { margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid #e2e8f0; }
+    .faq-item + .faq-item { margin-top: 8px; }
+    .faq-q { font-size: 12px; font-weight: 600; color: #1e293b; margin-bottom: 2px; }
+    .faq-a { font-size: 12px; color: #64748b; line-height: 1.45; }
     .support-btn {
       width: 100%;
       margin-top: 14px;
@@ -154,6 +289,12 @@
       border: none;
     }
     .support-btn:hover { background: #028f42; }
+    .footer {
+      margin-top: 14px;
+      text-align: center;
+      font-size: 11px;
+      color: #94a3b8;
+    }
     .password-wrap {
       position: relative;
       margin-bottom: 10px;
@@ -180,12 +321,27 @@
 </head>
 <body>
   <div class="card">
-    <h1>📚 Trợ lý Học tập Trực tuyến</h1>
-    <p class="sub">Theo dõi và đồng bộ tiến độ khóa học của bạn.</p>
+    <div class="hero">
+      <div class="hero-icon">📚</div>
+      <div>
+        <h1>Trợ lý Học tập Trực tuyến</h1>
+        <p class="sub">Theo dõi và quản lý tiến độ khóa học của bạn.</p>
+      </div>
+    </div>
 
-    <div>
-      <span id="key-badge" class="badge err">🔑 Chưa kích hoạt</span>
-      <div class="row">
+    <div class="card-body">
+      <div class="features">
+        <div class="feat-chip"><span>⏰</span>Tiết kiệm thời gian</div>
+        <div class="feat-chip"><span>📱</span>Mọi thiết bị</div>
+        <div class="feat-chip"><span>📊</span>Theo dõi tiến độ</div>
+      </div>
+
+      <div>
+      <div class="key-bar">
+        <span id="key-badge" class="badge err">🔑 Chưa kích hoạt</span>
+        <button id="change-key-btn" class="btn-link" type="button" style="display:none;">Đổi mã</button>
+      </div>
+      <div id="key-input-row" class="row">
         <input id="key-input" type="text" placeholder="Nhập mã kích hoạt..." style="margin-bottom:0;" />
         <button id="check-key-btn" class="btn-outline" type="button">Kiểm tra</button>
       </div>
@@ -216,6 +372,7 @@
 
       <span id="job-badge" class="badge" style="display:none;"></span>
       <div id="progress-panel" class="progress-panel">
+        <div id="course-roadmap" class="roadmap" style="display:none;"></div>
         <div id="course-prog-wrap" class="prog-item" style="display:none;">
           <div class="prog-head">
             <span id="course-prog-label">Khóa học</span>
@@ -238,11 +395,31 @@
       <div id="status-note" class="status-note">Sẵn sàng.</div>
     </div>
 
+    <details class="faq-box">
+      <summary><span>❓ Hướng dẫn &amp; Câu hỏi thường gặp</span><span>▾</span></summary>
+      <div class="faq-item">
+        <div class="faq-q">Đóng trình duyệt hoặc tắt máy có mất tiến độ không?</div>
+        <div class="faq-a">Không. Tiến độ được đồng bộ tự động theo tài khoản; sau khi bấm Bắt đầu, bạn có thể đóng tab hoặc tắt thiết bị bất cứ lúc nào.</div>
+      </div>
+      <div class="faq-item">
+        <div class="faq-q">Có thể xem lại tiến độ trên thiết bị khác không?</div>
+        <div class="faq-a">Có. Bạn chỉ cần mở lại trang trên điện thoại hoặc máy tính bất kỳ và nhập đúng mã kích hoạt đang dùng.</div>
+      </div>
+      <div class="faq-item">
+        <div class="faq-q">Cần hỗ trợ hoặc gia hạn mã thì làm thế nào?</div>
+        <div class="faq-a">Nhấn nút <strong>Liên hệ Admin</strong> ngay bên dưới để được hỗ trợ trực tiếp.</div>
+      </div>
+    </details>
+
     <button id="support-chat-btn" class="support-btn" type="button">💬 Liên hệ Admin</button>
+    <div class="footer">Study Portal • Hỗ trợ học tập trực tuyến</div>
+    </div>
   </div>
 
   <script>
     const keyInput = document.getElementById("key-input");
+    const keyInputRow = document.getElementById("key-input-row");
+    const changeKeyBtn = document.getElementById("change-key-btn");
     const keyBadge = document.getElementById("key-badge");
     const controls = document.getElementById("controls");
     const userInput = document.getElementById("user-input");
@@ -254,6 +431,7 @@
     const stopBtn = document.getElementById("stop-btn");
     const jobBadge = document.getElementById("job-badge");
     const progressPanel = document.getElementById("progress-panel");
+    const courseRoadmap = document.getElementById("course-roadmap");
     const courseProgWrap = document.getElementById("course-prog-wrap");
     const courseProgLabel = document.getElementById("course-prog-label");
     const courseProgMeta = document.getElementById("course-prog-meta");
@@ -264,6 +442,7 @@
     const lessonProgFill = document.getElementById("lesson-prog-fill");
     const statusNote = document.getElementById("status-note");
 
+    let courseCatalog = [];
     let pollTimer = null;
     let tickTimer = null;
     let latestProgress = null;
@@ -274,14 +453,24 @@
     async function loadCourses() {
       const res = await fetch("/api/courses");
       const list = await res.json();
-      courseSelect.innerHTML = list.map(c => `<option value="${c.url}">${c.name}</option>`).join("");
+      courseCatalog = Array.isArray(list) ? list : [];
+      courseSelect.innerHTML = courseCatalog.map(c => `<option value="${c.url}">${c.name}</option>`).join("");
     }
 
     function setKeyState(valid, text) {
       keyBadge.className = "badge " + (valid ? "ok" : "err");
       keyBadge.textContent = (valid ? "✅ " : "🔑 ") + text;
       controls.style.display = valid ? "block" : "none";
+      keyInputRow.style.display = valid ? "none" : "flex";
+      changeKeyBtn.style.display = valid ? "inline-block" : "none";
     }
+
+    changeKeyBtn.addEventListener("click", () => {
+      const isHidden = keyInputRow.style.display === "none";
+      keyInputRow.style.display = isHidden ? "flex" : "none";
+      changeKeyBtn.textContent = isHidden ? "Thu gọn" : "Đổi mã";
+      if (isHidden) keyInput.focus();
+    });
 
     function currentKeyHeader() {
       const k = keyInput.value.trim() || localStorage.getItem("cju_web_key") || "";
@@ -365,6 +554,19 @@
         return;
       }
       progressPanel.style.display = "block";
+      if (courseCatalog.length > 0 && p.course_name) {
+        courseRoadmap.style.display = "flex";
+        courseRoadmap.innerHTML = courseCatalog.map(c => {
+          const shortName = c.name.replace(/\[[^\]]*\]\s*/g, "").trim();
+          const isCur = c.name === p.course_name;
+          const isDone = isCur && p.course_total > 0 && (p.course_done || 0) >= p.course_total;
+          const cls = isDone ? "done" : (isCur ? "active" : "");
+          const icon = isDone ? "✔" : (isCur ? "●" : "○");
+          return `<span class="roadmap-pill ${cls}">${icon} ${shortName}</span>`;
+        }).join("");
+      } else {
+        courseRoadmap.style.display = "none";
+      }
       if (p.course_total > 0) {
         const cPct = Math.min(100, Math.round(((p.course_done || 0) / p.course_total) * 100));
         courseProgWrap.style.display = "block";
