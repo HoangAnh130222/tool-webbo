@@ -1,5 +1,7 @@
+import base64
 import csv
 import datetime
+import hashlib
 import hmac
 import html as html_lib
 import os
@@ -78,26 +80,103 @@ def _license_error_message(res: Dict[str, Any]) -> str:
     return "Key không tồn tại hoặc không hợp lệ"
 
 
+def _call_apps_script(payload: Dict[str, Any], timeout: int = 15) -> Dict[str, Any]:
+    body = dict(payload)
+    body["secret"] = APPS_SCRIPT_SECRET
+    with httpx.Client(
+        follow_redirects=True,
+        timeout=timeout,
+        limits=httpx.Limits(max_keepalive_connections=0),
+    ) as client:
+        resp = client.post(APPS_SCRIPT_URL, json=body)
+        resp.raise_for_status()
+        data = resp.json()
+    if not isinstance(data, dict):
+        raise ValueError("Phản hồi Apps Script không hợp lệ")
+    return data
+
+
+def _job_crypto_key() -> bytes:
+    seed = APPS_SCRIPT_SECRET or APPS_SCRIPT_URL or "cju-hive-active-job-fallback"
+    return hashlib.sha256(seed.encode("utf-8")).digest()
+
+
+def _encrypt_job_password(password: str) -> str:
+    enc_key = _job_crypto_key()
+    nonce = os.urandom(16)
+    plain = password.encode("utf-8")
+    stream = bytearray()
+    counter = 0
+    while len(stream) < len(plain):
+        block = hashlib.sha256(enc_key + nonce + counter.to_bytes(4, "big")).digest()
+        stream.extend(block)
+        counter += 1
+    ct = bytes(a ^ b for a, b in zip(plain, stream[: len(plain)]))
+    tag = hmac.new(enc_key, nonce + ct, hashlib.sha256).digest()[:16]
+    return base64.urlsafe_b64encode(nonce + tag + ct).decode("ascii")
+
+
+def _decrypt_job_password(token: str) -> Optional[str]:
+    try:
+        raw = base64.urlsafe_b64decode(token.encode("ascii"))
+        if len(raw) < 32:
+            return None
+        nonce, tag, ct = raw[:16], raw[16:32], raw[32:]
+        enc_key = _job_crypto_key()
+        expected = hmac.new(enc_key, nonce + ct, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(tag, expected):
+            return None
+        stream = bytearray()
+        counter = 0
+        while len(stream) < len(ct):
+            block = hashlib.sha256(enc_key + nonce + counter.to_bytes(4, "big")).digest()
+            stream.extend(block)
+            counter += 1
+        plain = bytes(a ^ b for a, b in zip(ct, stream[: len(ct)]))
+        return plain.decode("utf-8")
+    except Exception:
+        return None
+
+
+def _save_active_job_remote(job: "JobState", password: str, course_url: str) -> None:
+    if not APPS_SCRIPT_URL:
+        return
+    try:
+        _call_apps_script({
+            "action": "save_active_job",
+            "job_id": job.job_id,
+            "key": job.key,
+            "username": job.username,
+            "payload": _encrypt_job_password(password),
+            "course_url": course_url,
+        })
+    except Exception:
+        pass
+
+
+def _remove_active_job_remote(job_id: str) -> None:
+    if not APPS_SCRIPT_URL or not job_id:
+        return
+    try:
+        _call_apps_script({
+            "action": "remove_active_job",
+            "job_id": job_id,
+        })
+    except Exception:
+        pass
+
+
 def check_or_bind_license(key: str, username: str = "", action: str = "check") -> Dict[str, Any]:
     target_key = key.strip()
     user_norm = username.strip().upper()
 
     if APPS_SCRIPT_URL:
-        payload = {
-            "secret": APPS_SCRIPT_SECRET,
+        data = _call_apps_script({
             "action": action,
             "key": target_key,
             "username": user_norm,
-        }
-        with httpx.Client(
-            follow_redirects=True,
-            timeout=15,
-            limits=httpx.Limits(max_keepalive_connections=0),
-        ) as client:
-            resp = client.post(APPS_SCRIPT_URL, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-        if not isinstance(data, dict) or "status" not in data:
+        })
+        if "status" not in data:
             raise ValueError("Phản hồi Apps Script không hợp lệ")
         data.setdefault("max", DEFAULT_MAX_ACC_PER_KEY)
         data.setdefault("expires", DEFAULT_EXPIRES)
@@ -165,10 +244,16 @@ class JobState:
         self.bound = False
         self.license_info: Dict[str, Any] = dict(license_info or {})
         self.status = "running"
+        self.finished_at: Optional[float] = None
         self.stop_event = threading.Event()
         self.logs: List[str] = []
         self.progress: Dict[str, Any] = {}
         self._lock = threading.Lock()
+
+    def mark_finished(self, status: str) -> None:
+        with self._lock:
+            self.status = status
+            self.finished_at = time.time()
 
     def set_progress(self, **kwargs: Any) -> None:
         with self._lock:
@@ -193,6 +278,17 @@ class JobState:
 
 JOBS: Dict[str, JobState] = {}
 JOBS_LOCK = threading.Lock()
+JOB_RETENTION_SEC = 24 * 3600
+
+
+def _cleanup_old_jobs_locked() -> None:
+    now = time.time()
+    stale_ids = [
+        jid for jid, j in JOBS.items()
+        if j.status != "running" and j.finished_at is not None and (now - j.finished_at) > JOB_RETENTION_SEC
+    ]
+    for jid in stale_ids:
+        JOBS.pop(jid, None)
 
 
 def _authorize_job(job: JobState, provided_key: str) -> None:
@@ -658,7 +754,7 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
     seq = course_sequence(course_url)
     if not seq:
         job.log("Khóa học không hợp lệ.")
-        job.status = "error"
+        job.mark_finished("error")
         return
 
     try:
@@ -671,7 +767,7 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
             limits=httpx.Limits(max_keepalive_connections=0),
         ) as client:
             if not hive_login(client, username, password, job):
-                job.status = "error"
+                job.mark_finished("error")
                 return
 
             seq = _resolve_user_courses(client, seq, job)
@@ -681,11 +777,11 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                     bind_res = check_or_bind_license(job.key, username, action="bind")
                 except Exception as exc:
                     job.log(f"Không thể xác nhận gắn tài khoản vào Key: {exc}")
-                    job.status = "error"
+                    job.mark_finished("error")
                     return
                 if not bind_res.get("ok"):
                     job.log(f"Từ chối chạy: {_license_error_message(bind_res)}")
-                    job.status = "error"
+                    job.mark_finished("error")
                     return
                 job.bound = True
                 job.set_license_info(bind_res)
@@ -694,6 +790,7 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                         f"Đã gắn tài khoản vào Key ({bind_res.get('used')}/{bind_res.get('max')} acc | HSD: {bind_res.get('expires')})."
                     )
 
+            _save_active_job_remote(job, password, course_url)
             threading.Thread(target=heartbeat_worker, args=(job,), daemon=True).start()
 
             course_pos = 0
@@ -738,7 +835,7 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                         job.log(f"[TOPIK] Đã hoàn thành hết bài trong {course_name}.")
                         if course_pos + 1 >= len(seq):
                             job.log("[TOPIK] Đã kiểm tra đủ 3 mục TOPIK. Kết thúc!")
-                            job.status = "completed"
+                            job.mark_finished("completed")
                             break
                         course_pos += 1
                         attempts.clear()
@@ -775,15 +872,84 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                     break
 
             if job.status == "running" and job.stop_event.is_set():
-                job.status = "stopped"
+                job.mark_finished("stopped")
     except Exception as exc:
         job.log(f"Lỗi hệ thống: {exc}")
-        job.status = "error"
+        job.mark_finished("error")
     finally:
         job.stop_event.set()
+        threading.Thread(target=_remove_active_job_remote, args=(job.job_id,), daemon=True).start()
+
+
+def _resume_active_jobs_on_startup() -> None:
+    if not APPS_SCRIPT_URL:
+        return
+    time.sleep(2)
+    try:
+        res = _call_apps_script({"action": "list_active_jobs"}, timeout=20)
+    except Exception:
+        return
+    items = res.get("jobs") or []
+    if not isinstance(items, list):
+        return
+
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        job_id = str(item.get("job_id") or "").strip()
+        key = str(item.get("key") or "").strip()
+        username = str(item.get("username") or "").strip()
+        payload = str(item.get("payload") or "").strip()
+        course_url = str(item.get("course_url") or "").strip()
+        if not (job_id and key and username and payload and course_url in COURSES.values()):
+            continue
+
+        password = _decrypt_job_password(payload)
+        if not password:
+            _remove_active_job_remote(job_id)
+            continue
+
+        try:
+            lic = check_or_bind_license(key, username, action="check")
+        except Exception:
+            lic = {"ok": True}
+        if not lic.get("ok"):
+            _remove_active_job_remote(job_id)
+            continue
+
+        user_norm = username.upper()
+        with JOBS_LOCK:
+            running_jobs = [j for j in JOBS.values() if j.status == "running"]
+            if len(running_jobs) >= MAX_CONCURRENT_JOBS:
+                break
+            if job_id in JOBS or any(j.username_norm == user_norm for j in running_jobs):
+                continue
+            job = JobState(
+                job_id=job_id,
+                key=key,
+                username=username,
+                license_info={
+                    "used": lic.get("used", 0),
+                    "max": lic.get("max", DEFAULT_MAX_ACC_PER_KEY),
+                    "expires": lic.get("expires", DEFAULT_EXPIRES),
+                },
+            )
+            job.log("🔄 Server vừa khởi động lại — tự động tiếp tục phiên học...")
+            JOBS[job_id] = job
+
+        threading.Thread(
+            target=run_job_worker,
+            args=(job, username, password, course_url),
+            daemon=True,
+        ).start()
 
 
 app = FastAPI(title="CJU HIVE Auto - Termux API Server")
+
+
+@app.on_event("startup")
+def _on_startup() -> None:
+    threading.Thread(target=_resume_active_jobs_on_startup, daemon=True).start()
 BASE_DIR = Path(__file__).parent
 STATIC_DIR = BASE_DIR / "static"
 if STATIC_DIR.is_dir():
@@ -821,9 +987,14 @@ def _public_base_url(request: Request) -> str:
     return f"{proto}://{host}".rstrip("/")
 
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def index():
     return FileResponse(str(_index_file()))
+
+
+@app.api_route("/health", methods=["GET", "HEAD"])
+def health():
+    return {"status": "ok"}
 
 
 @app.get("/sitemap.xml")
@@ -891,6 +1062,7 @@ def api_start_job(body: StartJobRequest):
     max_acc = int(res.get("max") or DEFAULT_MAX_ACC_PER_KEY)
 
     with JOBS_LOCK:
+        _cleanup_old_jobs_locked()
         running_jobs = [j for j in JOBS.values() if j.status == "running"]
         if len(running_jobs) >= MAX_CONCURRENT_JOBS:
             raise HTTPException(status_code=429, detail="Server đang quá tải, thử lại sau.")
@@ -961,6 +1133,7 @@ def api_stop_job(job_id: str, x_license_key: str = Header(default="")):
         raise HTTPException(status_code=404, detail="Không tìm thấy phiên chạy")
     _authorize_job(job, x_license_key)
     job.stop_event.set()
-    job.status = "stopped"
+    job.mark_finished("stopped")
     job.log("Đã dừng bởi người dùng.")
+    threading.Thread(target=_remove_active_job_remote, args=(job.job_id,), daemon=True).start()
     return {"job_id": job.job_id, "status": job.status}
