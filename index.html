@@ -4,7 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="google-site-verification" content="FgoqRpVcXIL_ygUFwvUFXvnQXi2NUMN0IEWbd4fTllQ" />
-  <title>CJU HIVE Auto </title>
+  <title>CJU HIVE Auto Web - CJU Auto | Trợ lý Học tập Trực tuyến</title>
+  <meta name="description" content="CJU HIVE Auto Web (CJU Auto) - Trang học trực tuyến online hỗ trợ sinh viên học tập, sắp xếp lộ trình TOPIK 1, 2, 3 linh hoạt và tiết kiệm thời gian rảnh cho công việc cá nhân." />
+  <meta name="keywords" content="CJU Auto, CJU HIVE Auto, CJU Auto Web, CJU HIVE Auto Web, học trực tuyến TOPIK, hỗ trợ sinh viên CJU" />
+  <meta property="og:title" content="CJU HIVE Auto Web - CJU Auto | Hỗ trợ học tập trực tuyến" />
+  <meta property="og:description" content="Trang học trực tuyến online hỗ trợ sinh viên học tập, theo dõi tiến độ TOPIK 1, 2, 3 chủ động và có thêm thời gian rảnh làm việc riêng." />
   <style>
     * { box-sizing: border-box; }
     body {
@@ -87,17 +91,14 @@
       margin-bottom: 12px;
     }
     .check-row input { width: auto; margin: 0; }
-    #log-box {
-      background: #0d1117;
-      color: #c9d1d9;
-      font-family: ui-monospace, monospace;
-      font-size: 12px;
-      padding: 10px;
+    .status-note {
+      background: #f6f8fa;
+      border: 1px solid #d0d7de;
+      color: #57606a;
+      font-size: 13px;
+      padding: 10px 12px;
       border-radius: 8px;
-      height: 175px;
-      overflow-y: auto;
-      white-space: pre-wrap;
-      word-break: break-word;
+      min-height: 40px;
     }
     .progress-panel {
       display: none;
@@ -179,24 +180,24 @@
 </head>
 <body>
   <div class="card">
-    <h1>⚡ CJU HIVE Auto (Web)</h1>
-    <p class="sub">Chạy trên server — điện thoại tắt màn hình vẫn tự học.</p>
+    <h1>📚 Trợ lý Học tập Trực tuyến</h1>
+    <p class="sub">Theo dõi và đồng bộ tiến độ khóa học của bạn.</p>
 
     <div>
-      <span id="key-badge" class="badge err">🔑 Chưa nhập Key</span>
+      <span id="key-badge" class="badge err">🔑 Chưa kích hoạt</span>
       <div class="row">
-        <input id="key-input" type="text" placeholder="Nhập Key kích hoạt..." style="margin-bottom:0;" />
+        <input id="key-input" type="text" placeholder="Nhập mã kích hoạt..." style="margin-bottom:0;" />
         <button id="check-key-btn" class="btn-outline" type="button">Kiểm tra</button>
       </div>
     </div>
 
     <div id="controls" class="section" style="display:none;">
-      <label for="user-input">Tài khoản HIVE</label>
-      <input id="user-input" type="text" placeholder="Mã sinh viên / tài khoản" />
+      <label for="user-input">Tài khoản học tập</label>
+      <input id="user-input" type="text" placeholder="Tên đăng nhập / Mã học viên" />
 
-      <label for="pass-input">Mật khẩu HIVE</label>
+      <label for="pass-input">Mật khẩu</label>
       <div class="password-wrap">
-        <input id="pass-input" type="password" placeholder="Mật khẩu" />
+        <input id="pass-input" type="password" placeholder="Nhập mật khẩu" />
         <button id="toggle-pass-btn" class="toggle-pass-btn" type="button" aria-label="Hiện mật khẩu" title="Hiện/ẩn mật khẩu">👁</button>
       </div>
 
@@ -205,11 +206,11 @@
         Ghi nhớ tài khoản trên trình duyệt này
       </label>
 
-      <label for="course-select">Mục TOPIK</label>
+      <label for="course-select">Khóa học</label>
       <select id="course-select"></select>
 
       <div class="row" style="margin-bottom:12px;">
-        <button id="start-btn" class="btn-primary" type="button">▶ Bắt đầu học</button>
+        <button id="start-btn" class="btn-primary" type="button">▶ Bắt đầu</button>
         <button id="stop-btn" class="btn-danger" type="button" style="display:none;">■ Dừng</button>
       </div>
 
@@ -234,7 +235,7 @@
           </div>
         </div>
       </div>
-      <div id="log-box">Sẵn sàng.</div>
+      <div id="status-note" class="status-note">Sẵn sàng.</div>
     </div>
 
     <button id="support-chat-btn" class="support-btn" type="button">💬 Liên hệ Admin</button>
@@ -261,7 +262,7 @@
     const lessonProgLabel = document.getElementById("lesson-prog-label");
     const lessonProgMeta = document.getElementById("lesson-prog-meta");
     const lessonProgFill = document.getElementById("lesson-prog-fill");
-    const logBox = document.getElementById("log-box");
+    const statusNote = document.getElementById("status-note");
 
     let pollTimer = null;
     let tickTimer = null;
@@ -319,16 +320,16 @@
         });
         const data = await res.json();
         if (res.ok && data.valid) {
-          setKeyState(true, "Key hợp lệ" + formatKeyInfo(data));
+          setKeyState(true, "Đã kích hoạt" + formatKeyInfo(data));
         } else if (res.ok) {
-          setKeyState(false, data.detail || "Key không hợp lệ");
+          setKeyState(false, data.detail || "Mã không hợp lệ");
         }
       } catch (e) {}
     }
 
     async function verifyKey() {
       const k = keyInput.value.trim();
-      if (!k) { setKeyState(false, "Chưa nhập Key"); return; }
+      if (!k) { setKeyState(false, "Chưa kích hoạt"); return; }
       localStorage.setItem("cju_web_key", k);
       lastKeyRefresh = Date.now();
       keyBadge.textContent = "⏳ Đang kiểm tra...";
@@ -340,13 +341,13 @@
         });
         const data = await res.json();
         if (res.ok && data.valid) {
-          setKeyState(true, "Key hợp lệ" + formatKeyInfo(data));
+          setKeyState(true, "Đã kích hoạt" + formatKeyInfo(data));
           attachActiveJob();
         } else {
-          setKeyState(false, data.detail || (data.status === "blocked" ? "Key đã bị thu hồi" : "Key không hợp lệ"));
+          setKeyState(false, data.detail || (data.status === "blocked" ? "Mã đã bị thu hồi" : "Mã không hợp lệ"));
         }
       } catch (e) {
-        setKeyState(false, "Lỗi kết nối server");
+        setKeyState(false, "Lỗi kết nối");
       }
     }
 
@@ -398,11 +399,11 @@
       renderProgressPanel();
       jobBadge.style.display = "inline-block";
       if (license && license.max && keyBadge.classList.contains("ok")) {
-        keyBadge.textContent = "✅ Key hợp lệ" + formatKeyInfo(license);
+        keyBadge.textContent = "✅ Đã kích hoạt" + formatKeyInfo(license);
       }
       if (status === "running") {
         jobBadge.className = "badge run";
-        jobBadge.textContent = "● Đang chạy trên server";
+        jobBadge.textContent = "● Đang hoạt động";
         startBtn.style.display = "none";
         stopBtn.style.display = "block";
         if (!tickTimer) {
@@ -410,15 +411,17 @@
         }
       } else {
         jobBadge.className = "badge " + (status === "completed" ? "ok" : "err");
-        jobBadge.textContent = status === "completed" ? "✔ Đã hoàn thành" : (status === "stopped" ? "■ Đã dừng" : "✖ Lỗi");
+        jobBadge.textContent = status === "completed" ? "✔ Đã hoàn thành" : (status === "stopped" ? "■ Đã tạm dừng" : "✖ Lỗi kết nối");
         startBtn.style.display = "block";
         stopBtn.style.display = "none";
         if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
         if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
       }
-      if (Array.isArray(logs)) {
-        logBox.textContent = logs.join("\n") || "Chưa có log...";
-        logBox.scrollTop = logBox.scrollHeight;
+      if (Array.isArray(logs) && logs.length > 0) {
+        const lastLine = String(logs[logs.length - 1] || "").replace(/^\[\d{2}:\d{2}:\d{2}\]\s*/, "");
+        statusNote.textContent = lastLine || "Đang xử lý...";
+      } else {
+        statusNote.textContent = "Sẵn sàng.";
       }
     }
 
@@ -532,7 +535,7 @@
       const k = keyInput.value.trim();
       const u = userInput.value.trim();
       const p = passInput.value;
-      if (!u || !p) { alert("Vui lòng nhập tài khoản và mật khẩu HIVE."); return; }
+      if (!u || !p) { alert("Vui lòng nhập tài khoản và mật khẩu."); return; }
 
       if (rememberCheck.checked) {
         localStorage.setItem("cju_web_remember", "1");

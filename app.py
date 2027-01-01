@@ -68,16 +68,16 @@ def _is_expired(raw: str) -> bool:
 def _license_error_message(res: Dict[str, Any]) -> str:
     st = res.get("status", "notfound")
     if st == "blocked":
-        return "Key đã bị khóa hoặc thu hồi"
+        return "Mã kích hoạt đã bị khóa hoặc thu hồi"
     if st == "expired":
-        return f"Key đã hết hạn ({res.get('expires', '')})"
+        return f"Mã kích hoạt đã hết hạn ({res.get('expires', '')})"
     if st == "limit_reached":
-        return f"Key đã đạt giới hạn {res.get('used', 0)}/{res.get('max', DEFAULT_MAX_ACC_PER_KEY)} tài khoản HIVE"
+        return f"Mã đã đạt giới hạn {res.get('used', 0)}/{res.get('max', DEFAULT_MAX_ACC_PER_KEY)} tài khoản"
     if st == "unauthorized":
-        return "Lỗi xác thực cấu hình APPS_SCRIPT_SECRET trên server"
+        return "Lỗi xác thực cấu hình hệ thống"
     if st == "error":
-        return f"Lỗi kiểm tra Key: {res.get('message', 'unknown')}"
-    return "Key không tồn tại hoặc không hợp lệ"
+        return "Không thể kiểm tra mã kích hoạt lúc này"
+    return "Mã kích hoạt không tồn tại hoặc không hợp lệ"
 
 
 def _call_apps_script(payload: Dict[str, Any], timeout: int = 15) -> Dict[str, Any]:
@@ -306,18 +306,17 @@ def heartbeat_worker(job: JobState) -> None:
             net_fail = 0
         except Exception:
             net_fail += 1
-            job.log(f"[TIM] Lỗi mạng kiểm tra Key ({net_fail}/{NETWORK_GRACE}).")
             if net_fail >= NETWORK_GRACE:
-                job.log("[TIM] Mất kết nối server kiểm tra Key -> dừng tool.")
+                job.log("Mất kết nối xác thực phiên, tạm dừng.")
                 job.stop_event.set()
             continue
         if not res.get("ok"):
-            job.log(f"[TIM] Key không còn hiệu lực ({_license_error_message(res)}) -> dừng tool.")
+            job.log(f"{_license_error_message(res)} -> tạm dừng.")
             job.stop_event.set()
             break
         job.set_license_info(res)
         if job.bound and not res.get("bound", True):
-            job.log("[TIM] Tài khoản đã bị gỡ khỏi Key trên Google Sheet -> dừng tool.")
+            job.log("Tài khoản đã bị gỡ khỏi mã kích hoạt -> tạm dừng.")
             job.stop_event.set()
             break
 
@@ -348,7 +347,7 @@ def parse_lessons_from_html(html: str) -> List[Dict]:
 
 
 def hive_login(client: httpx.Client, username: str, password: str, job: JobState) -> bool:
-    job.log("Đang đăng nhập HIVE qua HTTP API...")
+    job.log("Đang kết nối tài khoản...")
     client.get(f"{BASE_URL}/common/login/loginpage.do", timeout=20)
     resp = client.post(
         LOGIN_URL,
@@ -365,7 +364,7 @@ def hive_login(client: httpx.Client, username: str, password: str, job: JobState
     )
     resp_url = str(resp.url)
     if "param=failure" in resp_url or "/common/login/loginpage.do" in resp_url:
-        job.log("Đăng nhập thất bại: Sai tài khoản hoặc mật khẩu HIVE.")
+        job.log("Sai tài khoản hoặc mật khẩu.")
         return False
 
     # HIVE trả về /common/security.jsp (redirect bằng JS), nên cần kiểm tra biến param
@@ -373,19 +372,19 @@ def hive_login(client: httpx.Client, username: str, password: str, job: JobState
     param_match = re.search(r'var\s+param\s*=\s*"([^"]*)"', resp.text)
     param_val = param_match.group(1) if param_match else ""
     if param_val in ("failure", "accessRole", "previous", "logout"):
-        job.log("Đăng nhập thất bại: Sai tài khoản hoặc mật khẩu HIVE.")
+        job.log("Sai tài khoản hoặc mật khẩu.")
         return False
 
     verify_resp = client.get(CLASSROOM_URL, follow_redirects=True, timeout=20)
     verify_url = str(verify_resp.url)
     if "/common/login/loginpage.do" in verify_url or "j_username" in verify_resp.text:
         if param_val == "concurrent":
-            job.log("Đăng nhập thất bại: Tài khoản HIVE đang đăng nhập ở nơi khác.")
+            job.log("Tài khoản đang được sử dụng ở nơi khác.")
         else:
-            job.log("Đăng nhập thất bại: Sai tài khoản hoặc mật khẩu HIVE.")
+            job.log("Sai tài khoản hoặc mật khẩu.")
         return False
 
-    job.log("Đăng nhập thành công!")
+    job.log("Kết nối thành công.")
     return True
 
 
@@ -445,13 +444,7 @@ def _resolve_user_courses(client: httpx.Client, seq: List[str], job: JobState) -
         _add_pair(m.group(1), m.group(2), m.start(), m.end())
 
     if not found_pairs:
-        hint = ""
-        m_dbg = re.search(r"(doClassroom\s*\([^)]{0,120}\)|141449)", html)
-        if m_dbg:
-            s_idx = max(0, m_dbg.start() - 60)
-            e_idx = min(len(html), m_dbg.end() + 80)
-            hint = " | Mẫu: " + re.sub(r"\s+", " ", html[s_idx:e_idx])
-        job.log(f"[MÔN HỌC] Không tự đọc được courseApplySeq trên trang tổng quan (HTML {len(html)} ký tự){hint}")
+        print(f"[MÔN HỌC] Không tự đọc được courseApplySeq (HTML {len(html)} ký tự)")
         return seq
 
     resolved: List[str] = []
@@ -483,21 +476,21 @@ def _resolve_user_courses(client: httpx.Client, seq: List[str], job: JobState) -
             resolved.append(url)
 
     if updated_count:
-        job.log(f"Đã tự động nhận diện mã môn học riêng của tài khoản ({updated_count} mục TOPIK).")
+        print(f"Resolved {updated_count} courses for user")
     return resolved
 
 
 def _safe_json(resp: httpx.Response, step_name: str, job: JobState) -> Optional[Dict[str, Any]]:
     text = (resp.text or "").strip()
     if not text:
-        job.log(f"[API] {step_name} trả về rỗng (HTTP {resp.status_code}).")
+        print(f"[API] {step_name} trả về rỗng (HTTP {resp.status_code}).")
         return None
     try:
         data = resp.json()
         return data if isinstance(data, dict) else None
     except Exception:
         snippet = re.sub(r"\s+", " ", text[:140])
-        job.log(f"[API] {step_name} không trả về JSON (HTTP {resp.status_code}): {snippet}")
+        print(f"[API] {step_name} không trả về JSON (HTTP {resp.status_code}): {snippet}")
         return None
 
 
@@ -549,18 +542,16 @@ def study_lesson_api(
     if not item_data:
         return
     if item_data.get("studyUse") and item_data.get("studyUse") != "Y":
-        job.log(f"Bài {org_seq} không thể học: {item_data.get('message') or item_data.get('studyUse')}")
+        job.log(f"{label} hiện chưa mở.")
         return
     items = item_data.get("itemList") or []
     if not items:
-        job.log(f"Không tìm thấy itemSeq cho bài {org_seq}.")
         return
 
     item = items[0].get("item", {})
     item_seq = str(item.get("itemSeq", ""))
     item_identifier = str(item.get("identifier", ""))
     if not item_seq:
-        job.log(f"Thiếu itemSeq trong bài {org_seq}.")
         return
 
     # Mở popup.do trước giống trình duyệt để HIVE khởi tạo phiên học & lấy tham số thật
@@ -593,7 +584,7 @@ def study_lesson_api(
             frame_res = client.get(frame_url, headers={"Referer": str(popup_res.url)}, follow_redirects=True, timeout=20)
             popup_html += "\n" + (frame_res.text or "")
     except Exception as exc:
-        job.log(f"[API] Cảnh báo khi mở popup.do: {exc}")
+        print(f"[API] Cảnh báo khi mở popup.do: {exc}")
 
     def _pick_param(name: str, default: str = "") -> str:
         m = re.search(
@@ -640,7 +631,7 @@ def study_lesson_api(
     daily_seq = str(dm.get("etc.daily_progress_seq") or "")
 
     if dm.get("cmi.completion_status") == "completed":
-        job.log(f"Bài {org_seq} (item {item_seq}) đã hoàn thành sẵn.")
+        job.log(f"{label} đã hoàn thành.")
         return
 
     # HIVE view.do checks 25m (1500s) -> 0.5 and 50m (3000s) -> 1.0
@@ -710,14 +701,7 @@ def study_lesson_api(
         try:
             c_res = client.post(COMMIT_URL, data=payload, headers=popup_headers, timeout=15)
             if c_res.status_code >= 400:
-                ld_keys = ",".join(f"{k}={v}" for k, v in list(learning_data.items())[:12])
-                dm_keys = ",".join(list(dm.keys())[:15])
-                m_ex = re.search(r"(?:Exception|Error|오류|실패)[^\n<]{0,120}", c_res.text or "", re.IGNORECASE)
-                ex_str = m_ex.group(0).strip() if m_ex else ""
-                job.log(
-                    f"[API] Commit ({elapsed}/{remaining_sec}s): HTTP {c_res.status_code} | "
-                    f"ld=[{ld_keys}] | dm=[{dm_keys}] | ex={ex_str}"
-                )
+                print(f"[API] Commit ({elapsed}/{remaining_sec}s): HTTP {c_res.status_code}")
             else:
                 cur_sec = min(target_sec, int(cur_duration // 1000))
                 pct = min(100, int(round((cur_sec / target_sec) * 100))) if target_sec > 0 else 0
@@ -729,7 +713,7 @@ def study_lesson_api(
                     target_sec=target_sec,
                 )
         except Exception as exc:
-            job.log(f"[API] Lỗi commit: {exc}")
+            print(f"[API] Lỗi commit: {exc}")
 
     try:
         client.post(
@@ -787,7 +771,7 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                 job.set_license_info(bind_res)
                 if bind_res.get("added"):
                     job.log(
-                        f"Đã gắn tài khoản vào Key ({bind_res.get('used')}/{bind_res.get('max')} acc | HSD: {bind_res.get('expires')})."
+                        f"Đã kích hoạt tài khoản ({bind_res.get('used')}/{bind_res.get('max')})."
                     )
 
             _save_active_job_remote(job, password, course_url)
@@ -807,13 +791,14 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                 try:
                     res = client.get(url, timeout=25)
                 except httpx.HTTPError as exc:
-                    job.log(f"Lỗi mạng khi tải {course_name} ({exc}), thử lại sau 5s...")
+                    print(f"Network error loading {course_name}: {exc}")
+                    job.log("Kết nối tạm gián đoạn, đang thử lại...")
                     if job.stop_event.wait(5):
                         break
                     continue
                 lessons = parse_lessons_from_html(res.text)
                 if not lessons:
-                    job.log(f"Không đọc được danh sách bài trong {course_name}, thử lại sau 5s...")
+                    job.log("Đang tải danh sách bài học...")
                     if job.stop_event.wait(5):
                         break
                     continue
@@ -828,13 +813,12 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                     course_done=done_count,
                     course_total=len(lessons),
                 )
-                job.log(f"Tiến độ {course_name}: Tổng {len(lessons)} | Xong {done_count} | Còn {len(todo)}")
 
                 if not todo:
                     if done_count == len(lessons):
-                        job.log(f"[TOPIK] Đã hoàn thành hết bài trong {course_name}.")
+                        job.log(f"Đã hoàn thành {course_name}.")
                         if course_pos + 1 >= len(seq):
-                            job.log("[TOPIK] Đã kiểm tra đủ 3 mục TOPIK. Kết thúc!")
+                            job.log("✔ Đã hoàn thành toàn bộ khóa học!")
                             job.mark_finished("completed")
                             break
                         course_pos += 1
@@ -842,14 +826,13 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
                         idle_rounds = 0
                         next_a_seq = parse_qs(urlsplit(seq[course_pos]).query).get("courseActiveSeq", [""])[0]
                         next_name = _course_display_name(seq[course_pos], next_a_seq)
-                        job.log(f"[TOPIK] Chuyển sang {next_name}.")
+                        job.log(f"Đang chuyển sang {next_name}...")
                         continue
 
                     idle_rounds += 1
                     if idle_rounds % 3 == 0:
                         attempts.clear()
-                        job.log("[CHỜ] Đã reset bộ đếm lỗi; các bài lỗi sẽ được thử lại.")
-                    job.log(f"[CHỜ] Không còn bài khả dụng (vòng chờ {idle_rounds}).")
+                    job.log("Đang đồng bộ danh sách bài học...")
                     if job.stop_event.wait(60):
                         break
                     continue
@@ -874,7 +857,8 @@ def run_job_worker(job: JobState, username: str, password: str, course_url: str)
             if job.status == "running" and job.stop_event.is_set():
                 job.mark_finished("stopped")
     except Exception as exc:
-        job.log(f"Lỗi hệ thống: {exc}")
+        print(f"System error in job {job.job_id}: {exc}")
+        job.log("Phiên làm việc bị gián đoạn.")
         job.mark_finished("error")
     finally:
         job.stop_event.set()
@@ -934,7 +918,7 @@ def _resume_active_jobs_on_startup() -> None:
                     "expires": lic.get("expires", DEFAULT_EXPIRES),
                 },
             )
-            job.log("🔄 Server vừa khởi động lại — tự động tiếp tục phiên học...")
+            job.log("Đang khôi phục phiên học...")
             JOBS[job_id] = job
 
         threading.Thread(
@@ -1045,7 +1029,7 @@ def api_check_key(body: KeyCheckRequest):
 def api_start_job(body: StartJobRequest):
     username_clean = body.username.strip()
     if not username_clean or not body.password:
-        raise HTTPException(status_code=400, detail="Vui lòng nhập tài khoản và mật khẩu HIVE")
+        raise HTTPException(status_code=400, detail="Vui lòng nhập tài khoản và mật khẩu")
     if body.course_url not in COURSES.values():
         raise HTTPException(status_code=400, detail="Khóa học không hợp lệ")
 
@@ -1067,7 +1051,7 @@ def api_start_job(body: StartJobRequest):
         if len(running_jobs) >= MAX_CONCURRENT_JOBS:
             raise HTTPException(status_code=429, detail="Server đang quá tải, thử lại sau.")
         if any(j.username_norm == user_norm for j in running_jobs):
-            raise HTTPException(status_code=409, detail="Tài khoản HIVE này đang chạy ở một phiên khác.")
+            raise HTTPException(status_code=409, detail="Tài khoản này đang hoạt động ở một phiên khác.")
         key_running = sum(1 for j in running_jobs if j.key_norm == key_norm)
         if key_running >= max_acc:
             raise HTTPException(status_code=429, detail=f"Key này đang chạy tối đa {max_acc} tài khoản cùng lúc.")
