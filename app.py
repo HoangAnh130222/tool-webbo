@@ -976,6 +976,15 @@ def index():
     return FileResponse(str(_index_file()))
 
 
+@app.api_route("/favicon.ico", methods=["GET", "HEAD"])
+def favicon():
+    for name in ("favicon-48.png", "favicon-192.png", "logo.png"):
+        p = STATIC_DIR / name
+        if p.is_file():
+            return FileResponse(str(p), media_type="image/png")
+    raise HTTPException(status_code=404, detail="Không tìm thấy favicon")
+
+
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     return {"status": "ok"}
